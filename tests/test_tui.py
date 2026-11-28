@@ -2397,7 +2397,7 @@ def test_plugins_sub_tab_renders_detail_panel(tmp_path, monkeypatch):
     scr = _make_stdscr(rows=30, cols=120)
     axt.render_extensions_tab(scr, state, 0, 28, 120)
     flat = _flat(scr)
-    assert "ID:" in flat
+    assert "Provides:" in flat  # ID sits below the fold now (low priority)
     assert "Marketplace:" in flat
     assert "Global:" in flat
     assert "Project:" in flat
@@ -11639,3 +11639,33 @@ def test_link_cell_distinguishes_original_symlink_and_broken(tmp_path):
     assert axt._link_cell("hooks", object()) == "─"
     assert axt._link_term(sk(real, False)) == "original"
     assert axt._link_term(sk(link, True)) == f"symlink → {real}"
+
+
+# ─── Detail panels lead with what the item is ───────────────────────────────
+
+
+def test_detail_panels_lead_with_description_and_skill_shows_context_cost():
+    """Prevents: Skills dropping the description and every panel burying it
+    below provenance rows (only the first ~5 rows are visible unscrolled)."""
+    from axt.tui import tabs
+    skill = axt.SkillInfo(name="s", path="/p", is_symlink=False, source="user",
+                          description="does s", meta_tokens=40, body_tokens=1500)
+    _, f = tabs._skill_detail_fields(skill)
+    assert f[0] == ("Description", "does s")
+    assert ("Context", "meta 40 / body 1.5K tok") in f
+    cmd = axt.CommandInfo(name="c", source="user", source_path="/c.md",
+                          description="does c", content="")
+    assert tabs._command_detail_fields(cmd)[1][0] == ("Description", "does c")
+
+
+def test_plugin_provides_counts_components_and_market_counts_installs(tmp_path):
+    from axt.tui import tabs
+    (tmp_path / "skills" / "a").mkdir(parents=True)
+    (tmp_path / "skills" / "a" / "SKILL.md").write_text("x")
+    (tmp_path / "commands").mkdir()
+    (tmp_path / "commands" / "x.md").write_text("x")
+    (tmp_path / "commands" / "y.md").write_text("x")
+    assert tabs._plugin_components(str(tmp_path)) == "skills 1 · commands 2"
+    market = axt.MarketplaceInfo(name="m", source=None, install_location="", last_updated="")
+    _, f = tabs._market_detail_fields(market, 3)
+    assert ("Installed", "3 plugins") in f

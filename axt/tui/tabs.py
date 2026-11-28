@@ -1043,16 +1043,21 @@ def render_vault_tab(stdscr, state: TuiState, y0: int, h: int, w: int) -> None:
     # Detail panel. Every row is vault-stored and symlink-activated, so no
     # Vault/Activation rows — Project/Global carry the linked state directly.
     current = filtered[state.vault_selected]
+    # Order answers "what is it → is it on → where is it used → provenance →
+    # file". Name/Type are already in the panel title, so no rows for them.
     detail_fields: list[tuple[str, str]] = [
-        ("Name", current.name),
-        ("Type", current.type),
-        ("Version", current.version or "—"),
-        ("Path", current.path),
         ("Description", current.description or "—"),
-        ("Added", _fmt_date(current.created_at)),
-        ("Updated", _fmt_date(current.updated_at)),
         ("Project", _activation_term(current.type, current.is_linked)),
         ("Global", _activation_term(current.type, current.is_global_linked)),
+    ]
+    if state.vault_usage_index:
+        usage = state.vault_usage_index.get(f"{current.type}:{current.name}")
+        if usage and usage.projects:
+            detail_fields.append(("Used in", ", ".join(p.name for p in usage.projects[:8])))
+    detail_fields += [
+        ("Version", current.version or "—"),
+        ("Updated", _fmt_date(current.updated_at)),
+        ("Added", _fmt_date(current.created_at)),
     ]
     if current.type == "skill":
         detail_fields.append(
@@ -1061,10 +1066,7 @@ def render_vault_tab(stdscr, state: TuiState, y0: int, h: int, w: int) -> None:
         detail_fields.append(
             ("Agents (proj)", "mirrored" if current.is_project_agents_linked else "not mirrored")
         )
-    if state.vault_usage_index:
-        usage = state.vault_usage_index.get(f"{current.type}:{current.name}")
-        if usage and usage.projects:
-            detail_fields.append(("Used in", ", ".join(p.name for p in usage.projects[:8])))
+    detail_fields.append(("Path", current.path))
     # Write the clamped scroll back so a held `j`/PgDn can't run the offset
     # past the content into blank space (the input handler over-increments).
     state.vault_detail_scroll = render_detail_panel(
@@ -2812,45 +2814,71 @@ def _ensure_subtab_loaded(state: TuiState, sub_key: str) -> None:
         state.ext_cache["market"] = list_marketplaces(PATHS.known_marketplaces)
 
 
+def _plugin_components(install_path: str) -> str:
+    """`skills 3 · commands 2 · mcp 1` summary of what a plugin ships."""
+    if not install_path:
+        return "—"
+    hit = _PLUGIN_COMPONENTS_CACHE.get(install_path)
+    if hit is not None:
+        return hit
+    root = Path(install_path)
+    counts = (
+        ("skills", len(list(root.glob("skills/*/SKILL.md")))),
+        ("commands", len(list(root.glob("commands/*.md")))),
+        ("agents", len(list(root.glob("agents/*.md")))),
+        ("mcp", len(list_mcp_servers([{"installPath": install_path}]))),
+        ("hooks", 1 if (root / "hooks" / "hooks.json").is_file() else 0),
+    )
+    text = " · ".join(f"{k} {n}" for k, n in counts if n) or "none"
+    _PLUGIN_COMPONENTS_CACHE[install_path] = text
+    return text
+
+
+# Detail panels redraw every frame; the install dir is versioned, so caching by
+# path stays correct across updates. shortcut: never evicted, fine for one session.
+_PLUGIN_COMPONENTS_CACHE: dict[str, str] = {}
+
+
 def _plugin_detail_fields(plugin, enabled_g, enabled_p) -> tuple[str, list[tuple[str, str]]]:
     """(title, label/value pairs) for the Plugin detail panel."""
     def _state(v) -> str:
         return "enabled" if v is True else ("disabled" if v is False else "unset")
 
-    fields: list[tuple[str, str]] = [
-        ("ID", plugin.id),
-        ("Version", plugin.version or "—"),
-        ("Marketplace", plugin.marketplace or "—"),
-        ("Scope", plugin.scope or "—"),
+    fields: list[tuple[str, str]] = []
+    if plugin.description:
+        fields.append(("Description", plugin.description))
+    fields += [
         ("Global", _state(enabled_g.get(plugin.id))),
         ("Project", _state(enabled_p.get(plugin.id))),
+        ("Provides", _plugin_components(plugin.install_path)),
+        ("Version", plugin.version or "—"),
+    ]
+    if plugin.last_updated:
+        fields.append(("Updated", plugin.last_updated[:10]))
+    fields += [
+        ("Marketplace", plugin.marketplace or "—"),
+        ("Scope", plugin.scope or "—"),
+        ("ID", plugin.id),
     ]
     if plugin.author:
         fields.append(("Author", plugin.author))
-    if plugin.description:
-        fields.append(("Description", plugin.description))
     if plugin.homepage:
         fields.append(("Homepage", plugin.homepage))
     if plugin.repository:
         fields.append(("Repository", plugin.repository))
     if plugin.install_path:
         fields.append(("Path", plugin.install_path))
-    if plugin.last_updated:
-        fields.append(("Updated", plugin.last_updated[:10]))
     return plugin.name, fields
 
 
 def _mcp_detail_fields(server) -> tuple[str, list[tuple[str, str]]]:
     """(title, label/value pairs) for the MCP detail panel."""
     fields: list[tuple[str, str]] = [
-        ("Scope", server.scope),
-        ("Transport", server.transport),
         ("Status", "disabled (this project)" if server.disabled else "enabled"),
+        ("Scope", server.scope),
     ]
     if server.plugin_id:
         fields.append(("Plugin", server.plugin_id))
-    if server.version:
-        fields.append(("Version", server.version))
     if server.transport == "stdio":
         fields.append(("Command", " ".join([server.command, *server.args_list]).strip() or "—"))
         if server.env_dict:
@@ -2860,17 +2888,19 @@ def _mcp_detail_fields(server) -> tuple[str, list[tuple[str, str]]]:
                 f"{k}={v}" for k, v in mask_env(server.env_dict).items())))
     elif server.url:
         fields.append(("URL", server.url))
+    fields.append(("Transport", server.transport))
+    if server.version:
+        fields.append(("Version", server.version))
     return server.name, fields
 
 
 def _hook_detail_fields(hook) -> tuple[str, list[tuple[str, str]]]:
-    """(title, label/value pairs) for the Hook detail panel."""
-    fields: list[tuple[str, str]] = [
-        ("Matcher", hook.matcher or "*"),
-        ("Type", hook.type),
-        ("Source", hook.source),
-        ("Status", "disabled" if hook.disabled else "enabled"),
-    ]
+    """(title, label/value pairs) for the Hook detail panel.
+
+    Reads as "when (event title + Matcher/If) → what runs → is it on → knobs → file"."""
+    fields: list[tuple[str, str]] = [("Matcher", hook.matcher or "*")]
+    if hook.condition:
+        fields.append(("If", hook.condition))
     if hook.type == "command":
         fields.append(("Command", hook.command or "—"))
     elif hook.type == "http":
@@ -2879,17 +2909,20 @@ def _hook_detail_fields(hook) -> tuple[str, list[tuple[str, str]]]:
         fields.append(("Server", hook.server or "—"))
         fields.append(("Tool", hook.tool or "—"))
     elif hook.type in ("prompt", "agent"):
+        fields.append(("Prompt", hook.prompt or "—"))
         if hook.model:
             fields.append(("Model", hook.model))
-        fields.append(("Prompt", hook.prompt or "—"))
+    fields += [
+        ("Status", "disabled" if hook.disabled else "enabled"),
+        ("Type", hook.type),
+    ]
     if hook.timeout is not None:
         fields.append(("Timeout", f"{hook.timeout}ms"))
-    if hook.condition:
-        fields.append(("If", hook.condition))
     if hook.once:
         fields.append(("Once", "true"))
     if hook.async_:
         fields.append(("Async", "true"))
+    fields.append(("Source", hook.source))
     if hook.version:
         fields.append(("Version", hook.version))
     if hook.source_path:
@@ -2906,53 +2939,65 @@ def _link_term(item) -> str:
 
 def _agent_detail_fields(agent) -> tuple[str, list[tuple[str, str]]]:
     """(title, label/value pairs) for the Agent detail panel."""
-    fields: list[tuple[str, str]] = [
-        ("Source", agent.source),
-        ("Version", agent.version or "—"),
-    ]
-    if agent.plugin:
-        fields.append(("Plugin", agent.plugin))
+    fields: list[tuple[str, str]] = []
     if agent.description:
         fields.append(("Description", agent.description))
+    fields.append(("Source", agent.source))
+    if agent.plugin:
+        fields.append(("Plugin", agent.plugin))
+    fields.append(("Version", agent.version or "—"))
     if agent.source_path:
         fields.append(("File", agent.source_path))
     fields.append(("Link", _link_term(agent)))
     return agent.name, fields
 
 
+def _skill_tokens(skill) -> str:
+    """`meta 40 / body 1.2K tok`: always-loaded listing line vs. on-invoke body."""
+    body = "n/a" if skill.body_tokens < 0 else format_tokens(skill.body_tokens)
+    return f"meta {format_tokens(skill.meta_tokens)} / body {body} tok"
+
+
 def _skill_detail_fields(skill) -> tuple[str, list[tuple[str, str]]]:
     """(title, label/value pairs) for the Skill detail panel."""
-    fields: list[tuple[str, str]] = [
+    fields: list[tuple[str, str]] = []
+    if skill.description:
+        fields.append(("Description", skill.description))
+    fields += [
         ("Source", skill.source),
+        ("Context", _skill_tokens(skill)),
         ("Owner", skill.owner or "—"),
-        ("Codex", "yes" if skill.codex else "no"),
-        ("Version", skill.version or "—"),
-        ("Link", _link_term(skill)),
     ]
     if skill.plugin:
         fields.append(("Plugin", skill.plugin))
-    fields.append(("Path", skill.path))
+    fields += [
+        ("Version", skill.version or "—"),
+        ("Codex", "yes" if skill.codex else "no"),
+        ("Link", _link_term(skill)),
+        ("Path", skill.path),
+    ]
     return skill.name, fields
 
 
 def _command_detail_fields(command) -> tuple[str, list[tuple[str, str]]]:
     """(title, label/value pairs) for the Command detail panel."""
-    fields: list[tuple[str, str]] = [
-        ("Source", command.source),
-        ("Version", command.version or "—"),
-    ]
-    if command.plugin:
-        fields.append(("Plugin", command.plugin))
+    fields: list[tuple[str, str]] = []
     if command.description:
         fields.append(("Description", command.description))
+    fields.append(("Source", command.source))
+    if command.plugin:
+        fields.append(("Plugin", command.plugin))
+    fields.append(("Version", command.version or "—"))
     if command.source_path:
         fields.append(("File", command.source_path))
     fields.append(("Link", _link_term(command)))
     return f"/{command.name}", fields
 
 
-def _market_detail_fields(market) -> tuple[str, list[tuple[str, str]]]:
-    """(title, label/value pairs) for the Marketplace detail panel."""
+def _market_detail_fields(market, installed: Optional[int] = None) -> tuple[str, list[tuple[str, str]]]:
+    """(title, label/value pairs) for the Marketplace detail panel.
+
+    ``installed`` = plugins installed from this marketplace (None = unknown)."""
     src = market.source
     fields: list[tuple[str, str]] = [
         ("Source", src.kind if src else "—"),
@@ -2964,10 +3009,12 @@ def _market_detail_fields(market) -> tuple[str, list[tuple[str, str]]]:
             fields.append(("URL", src.url))
         if src.path:
             fields.append(("Path", src.path))
-    if market.install_location:
-        fields.append(("Location", market.install_location))
+    if installed is not None:
+        fields.append(("Installed", f"{installed} plugin{'' if installed == 1 else 's'}"))
     if market.last_updated:
         fields.append(("Updated", market.last_updated[:10]))
+    if market.install_location:
+        fields.append(("Location", market.install_location))
     return market.name, fields
 
 
@@ -3743,6 +3790,12 @@ def render_extensions_tab(stdscr, state: TuiState, y0: int, h: int, w: int) -> N
 
     if sub == "plugins":
         field_fn = lambda p: _plugin_detail_fields(p, enabled_g, enabled_p)  # noqa: E731
+    elif sub == "market":
+        _ensure_subtab_loaded(state, "plugins")
+        per_market: dict[str, int] = {}
+        for p in state.ext_cache.get("plugins") or []:
+            per_market[p.marketplace] = per_market.get(p.marketplace, 0) + 1
+        field_fn = lambda m: _market_detail_fields(m, per_market.get(m.name, 0))  # noqa: E731
     else:
         field_fn = _SUBTAB_DETAIL_FIELD_FNS[sub]
     marks = state.ext_marked.get(sub) or set()
