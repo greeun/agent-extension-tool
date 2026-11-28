@@ -220,7 +220,7 @@ def _extensions_shortcuts(state: TuiState) -> str:
     the status bar names just the keys (typing prompt, or Esc to clear)."""
     sub = state.ext_sub_tab
     if state.ext_searching:
-        return "Enter:apply  Esc:cancel"
+        return ""  # the `/search:` band above the list is the prompt
     parts = ["1-3:tab", "[/]:sub", "j/k:nav"]
     # A dead background worker otherwise renders exactly like a clean empty
     # result. This chip persists (unlike a status message, which auto-clears)
@@ -259,7 +259,7 @@ def _context_shortcuts(state: TuiState) -> str:
     keys only — the query is shown by the `/search:` band above the list."""
     sub = state.context_sub_tab
     if state.context_searching:
-        return "Enter:apply  Esc:cancel"
+        return ""  # the `/search:` band above the list is the prompt
     parts = ["1-3:tab", "[/]:sub", "j/k:nav"]
     q = state.context_search.get(sub, "")
     if q:
@@ -277,7 +277,7 @@ def _usage_shortcuts(state: TuiState) -> str:
     """Status-bar line for the Usage tab. The `/` search is a match-jump
     (n/N), not a filter, so the chip advertises the n/N keys."""
     if state.usage_searching:
-        return "Enter:jump  Esc:cancel"
+        return ""
     parts = ["1-3:tab", "j/k:nav"]
     if state.usage_search:
         parts.append("n/N:match  Esc:clear search")
@@ -327,7 +327,7 @@ def _render_frame(stdscr, state: TuiState) -> None:
     # Status / shortcuts line — adjust per active tab + sub-tab.
     if tab_key == "extensions" and state.ext_sub_tab == "vault":
         if state.vault_searching:
-            shortcuts = "Enter:apply  Esc:cancel"
+            shortcuts = ""
         elif state.vault_pending_project or state.vault_pending_global:
             shortcuts = "Enter:apply pending (confirm)  Esc:discard  p:project  g:global  j/k:nav"
         elif state.vault_marked:

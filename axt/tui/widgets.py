@@ -654,7 +654,7 @@ def render_status_bar(stdscr, y: int, w: int, shortcuts: str, status: str = "",
         safe_addnstr(stdscr, y, 0, fit_cells(shortcuts, w - 1), w - 1, CP_DIM())
         return
     attr = CP_DIM() if status_attr is None else status_attr
-    if len(status) + 3 + len(shortcuts) < w:
+    if shortcuts and len(status) + 3 + len(shortcuts) < w:
         # Status segment unpadded (fit_cells pads to full width, which would
         # leave no room for the shortcut tail drawn right after it).
         safe_addnstr(stdscr, y, 0, status, w - 1, attr)
