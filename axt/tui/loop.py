@@ -215,12 +215,12 @@ Globals
 
 
 def _extensions_shortcuts(state: TuiState) -> str:
-    """Status-bar line for non-vault Extensions sub-tabs. While the `/`
-    prompt is open it shows the live query; with a query applied it shows a
-    `search:'q'` chip so the filtered view is never mistaken for full data."""
+    """Status-bar line for non-vault Extensions sub-tabs. The query itself
+    is shown only by the `/search:` band and filter-bar chip above the list;
+    the status bar names just the keys (typing prompt, or Esc to clear)."""
     sub = state.ext_sub_tab
     if state.ext_searching:
-        return f"/{state.ext_search.get(sub, '')}█  Enter:apply  Esc:cancel"
+        return "/: typing search…  Enter:apply  Esc:cancel"
     parts = ["1-3:tab", "[/]:sub", "j/k:nav"]
     # A dead background worker otherwise renders exactly like a clean empty
     # result. This chip persists (unlike a status message, which auto-clears)
@@ -232,7 +232,7 @@ def _extensions_shortcuts(state: TuiState) -> str:
             parts.append(f"✗ {label} failed({retry}:retry)")
     q = state.ext_search.get(sub, "")
     if q:
-        parts.append(f"search:{q!r}(Esc:clear)")
+        parts.append("Esc:clear search")
     marks = state.ext_marked.get(sub) or set()
     if marks:
         # Name the sub-tab's actual mark-consuming keys — they differ per
@@ -256,15 +256,14 @@ def _extensions_shortcuts(state: TuiState) -> str:
 
 def _context_shortcuts(state: TuiState) -> str:
     """Status-bar line for the Context tab (mirrors _extensions_shortcuts):
-    live query while the `/` prompt is open, a `search:'q'` chip while a
-    filter is applied."""
+    keys only — the query is shown by the `/search:` band above the list."""
     sub = state.context_sub_tab
     if state.context_searching:
-        return f"/{state.context_search.get(sub, '')}█  Enter:apply  Esc:cancel"
+        return "/: typing search…  Enter:apply  Esc:cancel"
     parts = ["1-3:tab", "[/]:sub", "j/k:nav"]
     q = state.context_search.get(sub, "")
     if q:
-        parts.append(f"search:{q!r}(Esc:clear)")
+        parts.append("Esc:clear search")
     # Both sub-tabs cycle their own sort column with `s` (no `S` direction
     # toggle here — each column's direction is fixed), so the chip names only
     # the column the active sub-tab is on.
@@ -278,10 +277,10 @@ def _usage_shortcuts(state: TuiState) -> str:
     """Status-bar line for the Usage tab. The `/` search is a match-jump
     (n/N), not a filter, so the chip advertises the n/N keys."""
     if state.usage_searching:
-        return f"/{state.usage_search}█  Enter:jump  Esc:cancel"
+        return "/: typing search…  Enter:jump  Esc:cancel"
     parts = ["1-3:tab", "j/k:nav"]
     if state.usage_search:
-        parts.append(f"search:{state.usage_search!r} n/N:match (Esc:clear)")
+        parts.append("n/N:match  Esc:clear search")
     parts += ["/:search", "r:refresh", "?:help", "q:quit"]
     return "  ".join(parts)
 

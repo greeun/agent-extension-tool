@@ -9137,9 +9137,12 @@ def test_extensions_shortcuts_show_search_state():
     assert "/:search" in base and "q:quit" in base
     state.ext_searching = True
     state.ext_search["plugins"] = "alp"
-    assert _extensions_shortcuts(state).startswith("/alp")
+    # The query is drawn above the list; the status bar must not repeat it.
+    assert "alp" not in _extensions_shortcuts(state)
+    assert "typing search" in _extensions_shortcuts(state)
     state.ext_searching = False
-    assert "search:'alp'" in _extensions_shortcuts(state)
+    assert "alp" not in _extensions_shortcuts(state)
+    assert "Esc:clear search" in _extensions_shortcuts(state)
 
 
 def test_subtab_shortcuts_generated_from_keymap():
