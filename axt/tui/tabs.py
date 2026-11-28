@@ -2942,6 +2942,9 @@ def _agent_detail_fields(agent) -> tuple[str, list[tuple[str, str]]]:
     fields: list[tuple[str, str]] = []
     if agent.description:
         fields.append(("Description", agent.description))
+    if agent.model:
+        fields.append(("Model", agent.model))
+    fields.append(("Tools", agent.tools or "all (inherited)"))
     fields.append(("Source", agent.source))
     if agent.plugin:
         fields.append(("Plugin", agent.plugin))
@@ -2984,6 +2987,7 @@ def _command_detail_fields(command) -> tuple[str, list[tuple[str, str]]]:
     fields: list[tuple[str, str]] = []
     if command.description:
         fields.append(("Description", command.description))
+    fields.append(("Usage", f"/{command.name} {command.argument_hint}".rstrip()))
     fields.append(("Source", command.source))
     if command.plugin:
         fields.append(("Plugin", command.plugin))

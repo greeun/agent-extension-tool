@@ -335,3 +335,29 @@ def test_scan_md_dir_marks_symlinked_entries(tmp_path):
     assert by_name["linked"].is_symlink and by_name["linked"].target == str(orig)
     agents = axt._scan_md_dir(d, "user", factory=axt._make_agent)
     assert {a.name: a.is_symlink for a in agents} == {"linked": True, "local": False}
+
+
+def test_parse_frontmatter_value_normalizes_every_list_shape():
+    """Agents write `tools:` three ways; all must read the same."""
+    p = axt.parse_frontmatter_value
+    assert p("---\ntools: Read, Grep\n---\n", "tools") == "Read, Grep"
+    assert p('---\ntools: ["Read", "Grep"]\n---\n', "tools") == "Read, Grep"
+    assert p("---\ntools:\n  - Read\n  - Grep\nmodel: opus\n---\n", "tools") == "Read, Grep"
+    assert p("---\nmodel: 'opus'\n---\n", "model") == "opus"
+    # A comma inside a non-list scalar (argument-hint) is kept as one value.
+    assert p("---\nargument-hint: <a>, [b]\n---\n", "argument-hint") == "<a>, [b]"
+    assert p("---\nargument-hint: [days=2] [--all]\n---\n", "argument-hint") == "[days=2] [--all]"
+    assert p("no frontmatter", "model") == ""
+
+
+def test_agent_and_command_detail_show_model_tools_and_usage(tmp_path):
+    from axt.tui import tabs
+    a = tmp_path / "a.md"
+    a.write_text("---\ndescription: d\nmodel: haiku\ntools: [Read]\n---\nbody")
+    agent = axt._make_agent("a", "user", str(a), None, "d", a.read_text(), "")
+    _, f = tabs._agent_detail_fields(agent)
+    assert f[:3] == [("Description", "d"), ("Model", "haiku"), ("Tools", "Read")]
+    c = tmp_path / "c.md"
+    c.write_text("---\ndescription: d\nargument-hint: <file>\n---\nbody")
+    cmd = axt._make_command("c", "user", str(c), None, "d", c.read_text(), "")
+    assert ("Usage", "/c <file>") in tabs._command_detail_fields(cmd)[1]

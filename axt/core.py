@@ -1353,6 +1353,7 @@ class CommandInfo:
     # `.claude/commands/`); `target` is its raw `readlink` value.
     is_symlink: bool = False
     target: Optional[str] = None
+    argument_hint: str = ""  # frontmatter `argument-hint:`
 
 
 # Regex twins of the TS `description:` extraction.
@@ -1444,7 +1445,8 @@ def _make_command(name, source, path, plugin, description, raw, version):
     is_link, target = _link_target(path)
     return CommandInfo(name=name, source=source, source_path=path, plugin=plugin,
                        description=description, content=raw, version=version,
-                       is_symlink=is_link, target=target)
+                       is_symlink=is_link, target=target,
+                       argument_hint=parse_frontmatter_value(raw, "argument-hint"))
 
 
 def list_commands(*, project_dir: Optional[os.PathLike[str] | str] = None) -> list[CommandInfo]:
@@ -1471,13 +1473,17 @@ class AgentInfo:
     version: str = ""
     is_symlink: bool = False  # see CommandInfo
     target: Optional[str] = None
+    model: str = ""  # frontmatter `model:` (sonnet / opus / inherit …)
+    tools: str = ""  # frontmatter `tools:`, normalized to "A, B, C"
 
 
-def _make_agent(name, source, path, plugin, description, _raw, version):
+def _make_agent(name, source, path, plugin, description, raw, version):
     is_link, target = _link_target(path)
     return AgentInfo(name=name, source=source, source_path=path, plugin=plugin,
                      description=description, version=version,
-                     is_symlink=is_link, target=target)
+                     is_symlink=is_link, target=target,
+                     model=parse_frontmatter_value(raw, "model"),
+                     tools=parse_frontmatter_value(raw, "tools"))
 
 
 def list_all_agents(*, project_dir: Optional[os.PathLike[str] | str] = None,
@@ -2187,6 +2193,36 @@ def parse_yaml_version(frontmatter: str) -> str:
         if len(rest) >= 2 and rest[0] == rest[-1] and rest[0] in ("'", '"'):
             return rest[1:-1]
         return rest
+    return ""
+
+
+def parse_frontmatter_value(text: str, key: str) -> str:
+    """One top-level frontmatter value as display text ("" when absent).
+
+    Only `tools` is read as a list, comma-joined whichever YAML shape it uses:
+    `a, b`, `["a", "b"]`, or an indented `- a` block under `key:`."""
+    m = _FRONTMATTER_BLOCK_RE.match(text.replace("\r\n", "\n").replace("\r", "\n"))
+    if not m:
+        return ""
+    lines = m.group(1).split("\n")
+    for i, line in enumerate(lines):
+        if not line.startswith(f"{key}:"):
+            continue
+        rest = line[len(key) + 1:].strip()
+        if key != "tools":
+            # Scalars only: `argument-hint: [a] [b]` is a hint, not a YAML list.
+            return rest.strip("'\"")
+        if rest.startswith("[") and rest.endswith("]"):
+            items = rest[1:-1].split(",")
+        elif rest:
+            items = rest.split(",")
+        else:
+            items = []
+            for nxt in lines[i + 1:]:
+                if not nxt.strip().startswith("- "):
+                    break
+                items.append(nxt.strip()[2:])
+        return ", ".join(v for v in (x.strip().strip("'\"") for x in items) if v)
     return ""
 
 
