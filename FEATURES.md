@@ -191,7 +191,7 @@ P           skill 전용 — PROJECT `.claude/skills` + `.agents/skills` 미러 
 - **Skills**: `p`/`g` = `.claude/skills` / `~/.claude/skills`에 symlink 링크/해제 (실제 파일·디렉터리는 삭제하지 않음 — symlink만 해제), `a` link (path 입력), `x` unlink (확인 모달), `i` import to vault (원본 이동 + 원위치 symlink; plugin 소속·이미 vault인 항목은 거부), `u` update selected (check + apply)
 - **Market**: `a` add (2-step source+name 입력), `y` sync (무조건 sync — `s`/`S`는 정렬), `u` update selected (check + apply, 원격이 앞설 때만 sync), `x` remove (확인). `p`/`g`는 안내 메시지 (전역 레지스트리)
 - **Commands** / **Agents**: `p`/`g` = `.claude/<sub>/` / `~/.claude/<sub>/`에 `.md` symlink 링크/해제, `e` 소스 파일을 `$EDITOR`로 열기, `i` import to vault (Skills와 동일), `u` update selected (check + apply)
-- **모든 서브탭 (Vault / Skills / Commands / Agents / MCP / Hooks / Plugins / Market)**: 리스트 하단에 detail panel 표시 (선택 항목 상세). `Tab` 패널 포커스 → `j/k`·`PgUp/PgDn` 스크롤 → `Tab` 다시 누르면 리스트로 복귀
+- **모든 서브탭 (Vault / Skills / Commands / Agents / MCP / Hooks / Plugins / Market)**: 리스트 하단에 detail panel 표시 (선택 항목 상세). 행 순서는 "무엇인가(Description) → 켜져 있나(상태·범위) → 출처(Source·Plugin·Version) → 파일 경로". 서브탭별 추가 행: Skills `Context`(meta/body 토큰), Commands `Usage`(`/name <argument-hint>`), Agents `Model`·`Tools`(없으면 `all (inherited)`), Plugins `Provides`(skills/commands/agents/mcp/hooks 개수), Market `Installed`(이 마켓에서 설치한 플러그인 수), Hooks는 Matcher/If → 실행 대상 → Status 순. `Tab` 패널 포커스 → `j/k`·`PgUp/PgDn` 스크롤 → `Tab` 다시 누르면 리스트로 복귀
 
 ### 2.7 Context 탭 (2개 서브탭)
 상단에 **Rate limits** 스트립(5h/7d 쿼터 바)이 두 서브탭 공통으로 고정 표시되고, 하단에 cost impact 라인(가정 `[assumes 30 turns × 5 sessions/day]` 명시)이 항상 표시됨. 그 사이 본문이 서브탭으로 전환됨 (Extensions 탭과 동일한 subTab focus layer 사용). `v`/`e`는 detail 패널과 동일하게 (category, scope) 단위로 필터됨.
