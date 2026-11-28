@@ -5079,7 +5079,7 @@ def test_render_frame_vault_search_shortcuts(tmp_path, monkeypatch):
     state.vault_searching = True
     axt._render_frame(scr, state)
     flat = "".join(c[2] for c in scr.calls if len(c) >= 3 and isinstance(c[2], str))
-    assert "typing search" in flat
+    assert "Esc:cancel" not in flat and "q:quit" not in flat
 
 
 def test_render_frame_vault_pending_shortcuts(tmp_path, monkeypatch):
@@ -9139,7 +9139,7 @@ def test_extensions_shortcuts_show_search_state():
     state.ext_search["plugins"] = "alp"
     # The query is drawn above the list; the status bar must not repeat it.
     assert "alp" not in _extensions_shortcuts(state)
-    assert "typing search" in _extensions_shortcuts(state)
+    assert _extensions_shortcuts(state) == ""
     state.ext_searching = False
     assert "alp" not in _extensions_shortcuts(state)
     assert "Esc:clear search" in _extensions_shortcuts(state)
