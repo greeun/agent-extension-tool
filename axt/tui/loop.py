@@ -122,10 +122,11 @@ Extensions sub-tab actions
                            running (async; cached 1h — `r` re-checks now)
                 Link:      ↗ symlink  · original file/dir  ! broken symlink
                            (Skills / Commands / Agents only, after Upd)
-                MCP only:  Proj/Glob mark the REGISTRATION scope (read-only:
-                           user config → Glob, project/.mcp.json → Proj,
-                           plugin/claude.ai/built-in → neither); the On
-                           column holds this project's activation state
+                MCP only:  Proj/Glob mark the REGISTRATION scope
+                           (user config → Glob, project/.mcp.json → Proj,
+                           plugin/claude.ai/built-in → neither); Glob ○ =
+                           user server parked (off for every project, `g`
+                           restores); the On column is the effective state
   All sub-tabs: p=toggle PROJECT activation  g=toggle GLOBAL activation
                 (per-sub-tab semantics below)
   All sub-tabs: Space=mark/unmark the focused item (left checkbox ■/□)
@@ -195,7 +196,8 @@ linked vs enabled (activation mechanism)
   plugin                  → "enabled"  = settings.json's enabledPlugins[<id>]
   mcp                     → "enabled"  = not in this project's
                             disabledMcpServers (built-in servers are opt-in
-                            via enabledMcpServers) — always project-scoped
+                            via enabledMcpServers); user-scope servers can
+                            also be parked globally (axtParkedMcpServers)
   The TUI shows ● / ○ for both, with the DetailPanel labeling the kind.
 
 Vault tab columns

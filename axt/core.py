@@ -49,7 +49,7 @@ from dataclasses import dataclass, field, replace as dc_replace
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Optional, Sequence, TypeVar
 
-__version__ = "1.25.2"
+__version__ = "1.26.0"
 
 T = TypeVar("T")
 
@@ -859,6 +859,14 @@ class McpServerInfo:
     transport: str = "stdio"  # stdio | http | sse
     url: str = ""  # remote servers (http/sse) only
     disabled: bool = False  # listed in the project's disabledMcpServers
+    # User-scope definition moved out of `mcpServers` into axt's parking key
+    # (`PARKED_MCP_KEY`) — globally off for every project, restorable losslessly.
+    parked: bool = False
+
+    @property
+    def active(self) -> bool:
+        """True when Claude Code would load this server in the current project."""
+        return not (self.disabled or self.parked)
 
     @property
     def args_list(self) -> list[str]:
@@ -877,6 +885,7 @@ def _mcp_info_from_def(
     plugin_id: str = "",
     version: str = "",
     disabled: bool = False,
+    parked: bool = False,
 ) -> McpServerInfo | None:
     """Build an `McpServerInfo` from one `mcpServers[name]` definition.
 
@@ -902,6 +911,7 @@ def _mcp_info_from_def(
             transport=typ if typ in ("http", "sse") else "http",
             url=url,
             disabled=disabled,
+            parked=parked,
         )
     args = definition.get("args") or []
     env = definition.get("env") or {}
@@ -916,6 +926,7 @@ def _mcp_info_from_def(
         transport="stdio",
         url="",
         disabled=disabled,
+        parked=parked,
     )
 
 
@@ -948,6 +959,14 @@ def list_mcp_servers(installed_plugins: list[dict[str, str]] | list[PluginInfo])
 # so the names are hardcoded here. Unlike other sources they are opt-in: disabled by
 # default, enabled per-project via `enabledMcpServers`. Refresh on Claude Code bumps.
 BUILTIN_MCP_SERVERS: tuple[str, ...] = ("computer-use",)
+
+# Top-level `~/.claude.json` key holding user-scope server definitions that axt
+# turned off globally. Claude Code has no global MCP off switch (its disable
+# lists are per project), so the global switch removes the definition from
+# `mcpServers` and parks it here. Claude Code ignores the key and preserves it
+# when it rewrites the file; keeping it in the same file also keeps the file's
+# 0600 mode over the env tokens and follows `CLAUDE_CONFIG_DIR`.
+PARKED_MCP_KEY = "axtParkedMcpServers"
 
 
 def _disabled_mcp_names(project_entry: dict[str, Any]) -> set[str]:
@@ -1013,6 +1032,7 @@ def collect_mcp_servers(
       4. ``<dir>/.mcp.json`` ``mcpServers``           → scope ``project-file``
       5. ``<claude.json>.claudeAiMcpEverConnected``   → scope ``claude.ai``
       6. ``BUILTIN_MCP_SERVERS``                      → scope ``built-in``
+      7. ``<claude.json>.axtParkedMcpServers``        → scope ``user``, ``parked=True``
 
     Sources 1-5 are opt-out: a server whose name appears in the project's
     ``disabledMcpServers`` is kept but flagged ``disabled=True``. Built-in
@@ -1061,6 +1081,17 @@ def collect_mcp_servers(
                 disabled=str(name) in disabled,
             ))
 
+    # Globally parked user servers: listed so they can be restored, never loaded.
+    parked = config.get(PARKED_MCP_KEY)
+    if isinstance(parked, dict):
+        for name, definition in parked.items():
+            info = _mcp_info_from_def(
+                str(name), definition, scope="user",
+                disabled=str(name) in disabled, parked=True,
+            )
+            if info is not None:
+                servers.append(info)
+
     # Built-in (dynamic) servers: opt-in, enabled only if listed per-project.
     for name in BUILTIN_MCP_SERVERS:
         servers.append(McpServerInfo(
@@ -1108,6 +1139,54 @@ def set_mcp_disabled(
         key, present = "disabledMcpServers", disabled
 
     _toggle_membership(entry, key, name, present)
+    write_json_atomic(cfg_path, config)
+
+
+class McpParkError(ValueError):
+    """`set_mcp_global_disabled` refused the move; the message says why."""
+
+
+def set_mcp_global_disabled(
+    name: str,
+    *,
+    disabled: bool,
+    claude_config_path: os.PathLike[str] | str | None = None,
+) -> None:
+    """Turn a user-scope server off (or back on) for every project.
+
+    ``disabled=True`` moves ``mcpServers[name]`` into ``PARKED_MCP_KEY``;
+    ``False`` moves it back. The definition (env tokens included) is moved
+    as-is, so the round trip is lossless. Raises ``McpParkError`` when the name
+    is not in the source map, or when the destination already holds that name
+    (e.g. the user re-added the server with ``claude mcp add`` after parking) —
+    never overwrites a definition. Only user-scope servers can be parked; the
+    other scopes live in files Claude Code reads per project or that axt does
+    not own.
+    """
+    cfg_path = Path(claude_config_path) if claude_config_path is not None else PATHS.claude_config
+    src_key, dst_key = ("mcpServers", PARKED_MCP_KEY) if disabled else (PARKED_MCP_KEY, "mcpServers")
+
+    config = read_json_dict(cfg_path)
+    src = config.get(src_key)
+    dst = config.get(dst_key)
+    if not isinstance(dst, dict):
+        dst = {}
+    if not isinstance(src, dict) or name not in src:
+        if name in dst:
+            state = "already disabled globally" if disabled else "already enabled globally"
+        else:
+            state = "not a user-scope server" if disabled else "not globally disabled"
+        raise McpParkError(f'MCP "{name}" is {state}')
+    if name in dst:
+        where = "parked copy" if disabled else "user-scope server"
+        raise McpParkError(f'MCP "{name}" already has a {where}; resolve it in {cfg_path} first')
+
+    dst[name] = src.pop(name)
+    config[dst_key] = dst
+    # Prune only axt's own key when it empties; `mcpServers` stays as `{}`,
+    # which is what Claude Code itself writes.
+    if not src and src_key == PARKED_MCP_KEY:
+        config.pop(src_key, None)
     write_json_atomic(cfg_path, config)
 
 
@@ -5258,7 +5337,7 @@ def collect_context_sources(
             claude_config_path=home / ".claude.json",
             project_dir=proj,
         ):
-            if srv.disabled:
+            if not srv.active:
                 continue
             origin = srv.plugin_id or srv.scope
             sources.append(_make_src(

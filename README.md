@@ -13,7 +13,7 @@ Python + curses package, pure stdlib runtime. The older TypeScript+Ink line (v0.
 - **Vault** — per-project `.axt-profile.json` + global `~/.claude/vault/`, with link/unlink/sync/migrate/import.
 - **Plugin management** — list, enable/disable, inspect, search, and remove plugins from Claude marketplace registries.
 - **Skills** — list standalone skills, link/unlink directories into `~/.claude/skills/`.
-- **MCP servers** — view servers declared by active plugins or settings; enable/disable per project (`disabledMcpServers`).
+- **MCP servers** — view servers declared by active plugins or settings; enable/disable per project (`disabledMcpServers`), or turn a user-scope server off for every project (`--global` / TUI `g`, which parks its definition under `axtParkedMcpServers`).
 - **Hooks** — discover across user, project, local, and plugin scopes; enable/disable user/project/local hooks (parked under `disabledHooks`, plugin hooks read-only).
 - **Commands / Agents** — discover across user, project, and plugin scopes.
 - **Marketplace system** — register GitHub repos, git URLs, or local directories as plugin marketplaces and sync them.
@@ -98,6 +98,7 @@ axt market add github:user/repo
 axt market sync
 axt plugin enable <plugin-id>
 axt mcp disable <server-name>      # project-scoped (disabledMcpServers)
+axt mcp disable --global <name>    # user-scope server off in every project (enable --global restores)
 axt hook disable <index>          # index from `axt hook list`
 axt vault link-global <type> <name>
 ```

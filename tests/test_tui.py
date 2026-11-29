@@ -2773,12 +2773,12 @@ def test_plugin_toggle_failure_reports(tmp_path, monkeypatch):
     assert "Toggle failed" in (msg or "")
 
 
-def _mcp_state(disabled):
+def _mcp_state(disabled, scope="user", parked=False):
     from types import SimpleNamespace
     state = axt.TuiState()
     state.ext_sub_tab = "mcp"
     state.ext_cache["mcp"] = [SimpleNamespace(
-        name="srv", scope="user", transport="stdio", disabled=disabled)]
+        name="srv", scope=scope, transport="stdio", disabled=disabled, parked=parked)]
     state.ext_selected["mcp"] = 0
     state.stdscr_callbacks = {"stdscr": None}
     return state
@@ -2796,9 +2796,45 @@ def test_mcp_p_flips_disabled_state(monkeypatch):
     assert calls == [("srv", False)] and "Enabled" in msg
 
 
-def test_mcp_g_explains_project_only_scope():
-    msg = axt._handle_subtab_action(_mcp_state(disabled=False), "mcp", ord("g"))
-    assert msg == "MCP servers toggle per project only — use p"
+def test_mcp_g_refuses_non_user_scope(monkeypatch):
+    calls = []
+    monkeypatch.setattr("axt.tui.tabs.set_mcp_global_disabled",
+                        lambda name, disabled: calls.append((name, disabled)))
+    for scope in ("plugin", "project", "project-file", "claude.ai", "built-in"):
+        msg = axt._handle_subtab_action(_mcp_state(False, scope=scope), "mcp", ord("g"))
+        assert msg == f"Only user-scope MCP servers toggle globally ({scope}) — use p"
+    assert calls == []
+
+
+def test_mcp_g_parks_and_restores_user_server(monkeypatch):
+    calls = []
+    monkeypatch.setattr("axt.tui.tabs.set_mcp_global_disabled",
+                        lambda name, disabled: calls.append((name, disabled)))
+    monkeypatch.setattr("axt.tui.tabs._refresh_ext", lambda state, sub: None)
+    msg = axt._handle_subtab_action(_mcp_state(False), "mcp", ord("g"))
+    assert calls == [("srv", True)] and msg == "Disabled MCP srv (global)"
+    calls.clear()
+    msg = axt._handle_subtab_action(_mcp_state(False, parked=True), "mcp", ord("g"))
+    assert calls == [("srv", False)] and msg == "Enabled MCP srv (global)"
+
+
+def test_mcp_g_reports_park_conflict(monkeypatch):
+    def boom(name, disabled):
+        raise axt.McpParkError('MCP "srv" already has a user-scope server; resolve it in x first')
+    monkeypatch.setattr("axt.tui.tabs.set_mcp_global_disabled", boom)
+    msg = axt._handle_subtab_action(_mcp_state(False, parked=True), "mcp", ord("g"))
+    assert "already has a user-scope server" in msg
+
+
+def test_mcp_cells_for_parked_user_server():
+    from types import SimpleNamespace
+    srv = SimpleNamespace(name="srv", scope="user", disabled=False, parked=True)
+    assert axt._scope_cell("mcp", srv, "glob", {}) == "○"
+    assert axt._scope_cell("mcp", srv, "proj", {}) == "─"
+    assert axt._mcp_on(srv) is False
+    live = SimpleNamespace(name="srv", scope="user", disabled=False, parked=False)
+    assert axt._scope_cell("mcp", live, "glob", {}) == "●"
+    assert axt._item_key("mcp", srv) != axt._item_key("mcp", live)
 
 
 def _hook_state(source: str, source_path: str = "/tmp/settings.json"):
@@ -5512,7 +5548,7 @@ def test_subtab_bulk_keys_names_only_mark_consuming_bindings():
     assert axt.subtab_bulk_keys("plugins") == "p/g/u"
     assert axt.subtab_bulk_keys("hooks") == "p/g"
     assert axt.subtab_bulk_keys("market") == "u"
-    assert axt.subtab_bulk_keys("mcp") == "p"   # its `g` binding is hint-less
+    assert axt.subtab_bulk_keys("mcp") == "p/g"
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="symlinks need elevation")
@@ -9149,7 +9185,7 @@ def test_subtab_shortcuts_generated_from_keymap():
     assert axt.subtab_shortcuts("plugins") == "p:project  g:global  x:uninstall  u:update  Tab:detail"
     assert axt.subtab_shortcuts("commands") == "p:project  g:global  e:edit  i:import  u:update  Tab:detail"
     assert axt.subtab_shortcuts("market") == "a:add  y:sync  x:remove  u:update  Tab:detail"
-    assert axt.subtab_shortcuts("mcp") == "p:on  Tab:detail"
+    assert axt.subtab_shortcuts("mcp") == "p:on  g:global  Tab:detail"
     assert axt.subtab_shortcuts("vault") == ""  # vault owns its own status line
 
 
@@ -10792,23 +10828,29 @@ def test_e2e_mcp_p_toggles_activation_without_moving_the_registration(tmp_path, 
     assert data["projects"][str(proj)]["disabledMcpServers"] == ["srvA"]
 
 
-def test_e2e_mcp_g_only_explains_and_writes_nothing(tmp_path, monkeypatch):
-    """Prevents: the global key silently writing to ~/.claude.json even though
-    MCP activation is project-scoped only."""
+def test_e2e_mcp_g_parks_user_server_globally(tmp_path, monkeypatch):
+    """Prevents: the global key losing the user-scope definition, or leaving
+    it live — `g` must move it whole into axtParkedMcpServers and flip Glob/On."""
     # TC-E2E-022
     _e2e_paths(tmp_path, monkeypatch)
     _e2e_quiet(monkeypatch)
     _e2e_vault_skill("alpha")
     cfg = _e2e_seed_user_mcp("srvA")
-    before = cfg.read_bytes()
     frames = _e2e_frames(monkeypatch)
 
     keys = [_DOWN, _DOWN] + [ord("]")] * 4 + [ord("j"), ord("g"), ord("q")]
     scr = _loop_stdscr(keys, rows=30, cols=170)
     axt._tui_loop(scr)
 
-    assert "use p" in frames[-1]["status"], f"got {frames[-1]['status']!r}"
-    assert cfg.read_bytes() == before
+    assert frames[-1]["status"] == "Disabled MCP srvA (global)", f"got {frames[-1]['status']!r}"
+    data = json.loads(cfg.read_text())
+    assert data["mcpServers"] == {}
+    assert data["axtParkedMcpServers"] == {"srvA": {"command": "run-me", "args": []}}
+    assert data["projects"] == {}, "the global switch must not write project entries"
+    mcp_frames = [f for f in frames if f["ext_sub_tab"] == "mcp"]
+    after_row = _e2e_rows(mcp_frames[-1], {"srvA"})["srvA"]
+    assert after_row[6][1].strip() == "○", "Glob shows the park"
+    assert after_row[8][1].strip() == "○", "On shows the server is off"
 
 
 # ── SC-E2E-008 — Usage report search ─────────────────────────────────────────

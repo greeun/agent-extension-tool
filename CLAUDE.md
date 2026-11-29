@@ -88,7 +88,7 @@ tests/                  → pytest suite, one test_*.py per domain (paths, json_
 | `axt market` | Marketplace add / remove / list / sync |
 | `axt plugin` | Plugin list / enable / disable / info / remove / search |
 | `axt skill` | Skill list / link / unlink |
-| `axt mcp` | MCP server list / info / enable / disable |
+| `axt mcp` | MCP server list / info / enable / disable (per project; `--global` parks a user-scope server) |
 | `axt hook` | Hook list / enable / disable |
 | `axt usage` | Claude usage summary (today/week/month/blocks/session) |
 | `axt plan` | Claude plan overview / set |
