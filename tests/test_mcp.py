@@ -545,3 +545,28 @@ def test_park_twice_says_already_disabled(tmp_path: Path):
     axt.set_mcp_global_disabled("ctx7", disabled=False, claude_config_path=cfg)
     with pytest.raises(axt.McpParkError, match="already enabled globally"):
         axt.set_mcp_global_disabled("ctx7", disabled=False, claude_config_path=cfg)
+
+
+_CTX7 = {"command": "npx", "args": ["ctx7"], "env": {"TOKEN": "s3cret"}}
+
+
+def test_identical_parked_copy_is_listed_once(tmp_path: Path):
+    """The park was undone by a rewrite of `mcpServers`: one live row, no ghost."""
+    cfg = _user_cfg(tmp_path, {axt.PARKED_MCP_KEY: {"ctx7": dict(_CTX7)}})
+    servers = [s for s in axt.collect_mcp_servers([], claude_config_path=cfg, project_dir="/p")
+               if s.name == "ctx7"]
+    assert len(servers) == 1 and not servers[0].parked and servers[0].active
+
+
+def test_park_with_identical_parked_copy_drops_live_duplicate(tmp_path: Path):
+    cfg = _user_cfg(tmp_path, {axt.PARKED_MCP_KEY: {"ctx7": dict(_CTX7)}})
+    axt.set_mcp_global_disabled("ctx7", disabled=True, claude_config_path=cfg)
+    data = json.loads(cfg.read_text())
+    assert data["mcpServers"] == {} and data[axt.PARKED_MCP_KEY] == {"ctx7": _CTX7}
+
+
+def test_restore_with_identical_live_copy_drops_parked_duplicate(tmp_path: Path):
+    cfg = _user_cfg(tmp_path, {axt.PARKED_MCP_KEY: {"ctx7": dict(_CTX7)}})
+    axt.set_mcp_global_disabled("ctx7", disabled=False, claude_config_path=cfg)
+    data = json.loads(cfg.read_text())
+    assert data["mcpServers"] == {"ctx7": _CTX7} and axt.PARKED_MCP_KEY not in data

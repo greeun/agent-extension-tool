@@ -49,7 +49,7 @@ from dataclasses import dataclass, field, replace as dc_replace
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Optional, Sequence, TypeVar
 
-__version__ = "1.26.0"
+__version__ = "1.26.1"
 
 T = TypeVar("T")
 
@@ -1082,9 +1082,17 @@ def collect_mcp_servers(
             ))
 
     # Globally parked user servers: listed so they can be restored, never loaded.
+    # A parked copy identical to the live definition is a stale leftover (the
+    # park was undone by something rewriting `mcpServers`, e.g. a running
+    # Claude Code session): the live one is what loads, so list it only once.
     parked = config.get(PARKED_MCP_KEY)
+    live_user = config.get("mcpServers")
+    if not isinstance(live_user, dict):
+        live_user = {}
     if isinstance(parked, dict):
         for name, definition in parked.items():
+            if name in live_user and live_user[name] == definition:
+                continue
             info = _mcp_info_from_def(
                 str(name), definition, scope="user",
                 disabled=str(name) in disabled, parked=True,
@@ -1158,8 +1166,10 @@ def set_mcp_global_disabled(
     ``False`` moves it back. The definition (env tokens included) is moved
     as-is, so the round trip is lossless. Raises ``McpParkError`` when the name
     is not in the source map, or when the destination already holds that name
-    (e.g. the user re-added the server with ``claude mcp add`` after parking) —
-    never overwrites a definition. Only user-scope servers can be parked; the
+    with a different definition (e.g. the user re-added the server with
+    ``claude mcp add`` after parking) — never overwrites a definition. An
+    identical copy at the destination is a duplicate: the source copy is
+    dropped, which loses nothing. Only user-scope servers can be parked; the
     other scopes live in files Claude Code reads per project or that axt does
     not own.
     """
@@ -1177,10 +1187,12 @@ def set_mcp_global_disabled(
         else:
             state = "not a user-scope server" if disabled else "not globally disabled"
         raise McpParkError(f'MCP "{name}" is {state}')
-    if name in dst:
+    if name in dst and dst[name] != src[name]:
         where = "parked copy" if disabled else "user-scope server"
         raise McpParkError(f'MCP "{name}" already has a {where}; resolve it in {cfg_path} first')
 
+    # An identical copy already at the destination is a duplicate, not a
+    # conflict: dropping the source copy loses nothing.
     dst[name] = src.pop(name)
     config[dst_key] = dst
     # Prune only axt's own key when it empties; `mcpServers` stays as `{}`,
