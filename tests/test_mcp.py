@@ -457,3 +457,91 @@ def test_toggle_membership_non_list_current_resets():
     entry = {"disabledMcpServers": "garbage"}
     axt._toggle_membership(entry, "disabledMcpServers", "srv", True)
     assert entry == {"disabledMcpServers": ["srv"]}
+
+
+# ─── set_mcp_global_disabled: park / restore user-scope definitions ──────────
+
+
+def _user_cfg(tmp_path: Path, extra: dict | None = None) -> Path:
+    cfg = tmp_path / ".claude.json"
+    data = {
+        "mcpServers": {"ctx7": {"command": "npx", "args": ["ctx7"], "env": {"TOKEN": "s3cret"}}},
+        "projects": {"/p": {"disabledMcpServers": ["other"]}},
+        "userID": "keep-me",
+    }
+    data.update(extra or {})
+    cfg.write_text(json.dumps(data))
+    return cfg
+
+
+def test_park_round_trip_is_lossless(tmp_path: Path):
+    cfg = _user_cfg(tmp_path)
+    original = json.loads(cfg.read_text())
+    axt.set_mcp_global_disabled("ctx7", disabled=True, claude_config_path=cfg)
+    parked = json.loads(cfg.read_text())
+    assert parked["mcpServers"] == {}
+    assert parked[axt.PARKED_MCP_KEY] == original["mcpServers"]
+    assert parked["userID"] == "keep-me" and parked["projects"] == original["projects"]
+    axt.set_mcp_global_disabled("ctx7", disabled=False, claude_config_path=cfg)
+    assert json.loads(cfg.read_text()) == original  # parking key pruned
+
+
+def test_park_reflected_in_collect(tmp_path: Path):
+    cfg = _user_cfg(tmp_path)
+    axt.set_mcp_global_disabled("ctx7", disabled=True, claude_config_path=cfg)
+    servers = [s for s in axt.collect_mcp_servers([], claude_config_path=cfg, project_dir=tmp_path)
+               if s.name == "ctx7"]
+    assert len(servers) == 1
+    s = servers[0]
+    assert s.scope == "user" and s.parked and not s.disabled and not s.active
+    assert s.env_dict == {"TOKEN": "s3cret"}
+
+
+def test_park_unknown_name_raises(tmp_path: Path):
+    cfg = _user_cfg(tmp_path)
+    before = cfg.read_bytes()
+    import pytest
+    with pytest.raises(axt.McpParkError, match="not a user-scope server"):
+        axt.set_mcp_global_disabled("nope", disabled=True, claude_config_path=cfg)
+    with pytest.raises(axt.McpParkError, match="not globally disabled"):
+        axt.set_mcp_global_disabled("nope", disabled=False, claude_config_path=cfg)
+    assert cfg.read_bytes() == before
+
+
+def test_restore_refuses_to_overwrite_readded_server(tmp_path: Path):
+    """The user re-ran `claude mcp add ctx7` after parking: never clobber it."""
+    cfg = _user_cfg(tmp_path, {axt.PARKED_MCP_KEY: {"ctx7": {"command": "old"}}})
+    before = cfg.read_bytes()
+    import pytest
+    with pytest.raises(axt.McpParkError, match="already has a user-scope server"):
+        axt.set_mcp_global_disabled("ctx7", disabled=False, claude_config_path=cfg)
+    with pytest.raises(axt.McpParkError, match="already has a parked copy"):
+        axt.set_mcp_global_disabled("ctx7", disabled=True, claude_config_path=cfg)
+    assert cfg.read_bytes() == before
+
+
+def test_park_keeps_restrictive_mode(tmp_path: Path):
+    import os, stat, sys
+    if sys.platform == "win32":
+        return
+    cfg = _user_cfg(tmp_path)
+    os.chmod(cfg, 0o600)
+    axt.set_mcp_global_disabled("ctx7", disabled=True, claude_config_path=cfg)
+    assert stat.S_IMODE(cfg.stat().st_mode) == 0o600
+
+
+def test_parked_server_is_not_active(tmp_path: Path):
+    srv = axt.McpServerInfo(name="x", plugin_id="", command="c", args=(), env=(),
+                            scope="user", parked=True)
+    assert srv.active is False
+
+
+def test_park_twice_says_already_disabled(tmp_path: Path):
+    import pytest
+    cfg = _user_cfg(tmp_path)
+    axt.set_mcp_global_disabled("ctx7", disabled=True, claude_config_path=cfg)
+    with pytest.raises(axt.McpParkError, match="already disabled globally"):
+        axt.set_mcp_global_disabled("ctx7", disabled=True, claude_config_path=cfg)
+    axt.set_mcp_global_disabled("ctx7", disabled=False, claude_config_path=cfg)
+    with pytest.raises(axt.McpParkError, match="already enabled globally"):
+        axt.set_mcp_global_disabled("ctx7", disabled=False, claude_config_path=cfg)

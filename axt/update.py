@@ -423,6 +423,8 @@ def _mcp_check_all() -> list[UpdateStatus]:
     servers = collect_mcp_servers(list_installed_plugins(PATHS.installed_plugins))
     out: list[UpdateStatus] = []
     for s in servers:
+        if s.parked:  # globally off: no process to update
+            continue
         note = _mcp_pin_note(s.args)
         out.append(UpdateStatus("mcp", s.name, 2, s.version or "n/a", "n/a", False, note=note))
     return out

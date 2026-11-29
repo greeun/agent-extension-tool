@@ -2871,10 +2871,16 @@ def _plugin_detail_fields(plugin, enabled_g, enabled_p) -> tuple[str, list[tuple
     return plugin.name, fields
 
 
+def _mcp_status_text(server: Any) -> str:
+    if getattr(server, "parked", False):
+        return "disabled (globally — parked)"
+    return "disabled (this project)" if server.disabled else "enabled"
+
+
 def _mcp_detail_fields(server) -> tuple[str, list[tuple[str, str]]]:
     """(title, label/value pairs) for the MCP detail panel."""
     fields: list[tuple[str, str]] = [
-        ("Status", "disabled (this project)" if server.disabled else "enabled"),
+        ("Status", _mcp_status_text(server)),
         ("Scope", server.scope),
     ]
     if server.plugin_id:
@@ -3202,7 +3208,7 @@ _SORT_COLUMNS: dict[str, tuple[_SortCol, ...]] = {
         ("proj",      "proj",      False, _by_scope_glyph("proj")),
         ("glob",      "glob",      False, _by_scope_glyph("glob")),
         ("upd",       "upd",       False, _by_glyph(_upd_glyph, _UPD_RANK)),
-        ("on",        "on",        False, _by(lambda s: bool(s.disabled))),
+        ("on",        "on",        False, _by(lambda s: not _mcp_on(s))),
         ("scope",     "scope",     False, _by(lambda s: _lc(s.scope))),
         ("transport", "transport", False, _by(lambda s: _lc(s.transport))),
         ("detail",    "detail",    False, _by(lambda s: _lc(_mcp_detail_text(s)))),
@@ -3706,9 +3712,10 @@ def render_extensions_tab(stdscr, state: TuiState, y0: int, h: int, w: int) -> N
     elif sub == "mcp":
         # MCP splits the two axes the file-backed sub-tabs collapse into one:
         # Proj/Glob mirror the *registration* scope (where the definition
-        # lives — read-only; plugin/claude.ai/built-in live outside both), and
-        # On carries the *activation* flag, which is always project-scoped
-        # (`disabledMcpServers` / built-in opt-in `enabledMcpServers`).
+        # lives; plugin/claude.ai/built-in live outside both), and On carries
+        # the effective activation (project `disabledMcpServers` / built-in
+        # opt-in `enabledMcpServers`, and the global park of user servers).
+        # Glob is the one writable marker: `g` parks/restores a user server.
         cols = [
             TableColumn("no", "#", 3),
             TableColumn("name", "Server", max(18, w - 108)),
@@ -3731,7 +3738,7 @@ def render_extensions_tab(stdscr, state: TuiState, y0: int, h: int, w: int) -> N
             "proj": _scope_cell(sub, s, "proj", ctx),
             "glob": _scope_cell(sub, s, "glob", ctx),
             "upd": _upd_cell(state, sub, s),
-            "on": "○" if s.disabled else "●",
+            "on": "●" if _mcp_on(s) else "○",
             "scope": s.scope,
             "transport": s.transport,
             "detail": _mcp_detail_text(s)[:60],
@@ -4119,9 +4126,10 @@ def _act_open_terminal(state: TuiState, stdscr: Any, sub: str, key: int) -> Opti
 #   plugins             settings `enabledPlugins` flag (global + project files)
 #   skills/commands/    symlink present in the scope directory
 #     agents              (~/.claude/<sub>/ vs <cwd>/.claude/<sub>/)
-#   mcp                 activation is project-only (`disabledMcpServers` in
-#                         ~/.claude.json) → shown in the On column, toggled by
-#                         p; Proj/Glob are read-only registration markers
+#   mcp                 p = project activation (`disabledMcpServers` in
+#                         ~/.claude.json), shown in the On column; g = park /
+#                         restore a user-scope definition (`axtParkedMcpServers`)
+#                         for every project, shown in Glob. Proj is read-only
 #   hooks               own settings file (user file = global, project/local
 #                         files = project); rule moved hooks ↔ disabledHooks
 #   market              global-only registry — no per-scope toggle
@@ -4136,7 +4144,8 @@ def _item_key(sub: str, item: Any) -> str:
     if sub in ("commands", "agents"):
         return item.source_path
     if sub == "mcp":
-        return f"{item.scope}:{item.name}"
+        # A parked copy can coexist with a re-added live server of that name.
+        return f"{item.scope}:{item.name}" + (":parked" if getattr(item, "parked", False) else "")
     if sub == "hooks":
         return "|".join((
             item.source_path, item.event,
@@ -4214,16 +4223,24 @@ def _scope_cell(sub: str, item: Any, scope: str, ctx: dict) -> str:
     if sub in ("skills", "commands", "agents"):
         return "●" if _item_base_name(sub, item) in ctx.get(scope, set()) else "○"
     if sub == "mcp":
-        # Registration scope, not activation — the On column carries that.
+        # Registration scope — the On column carries project activation. A
+        # parked user server is registered globally but switched off there.
         if scope == "proj":
             return "●" if item.scope in ("project", "project-file") else "─"
-        return "●" if item.scope == "user" else "─"
+        if item.scope != "user":
+            return "─"
+        return "○" if getattr(item, "parked", False) else "●"
     if sub == "hooks":
         # A hook toggles only in the scope its settings file belongs to.
         own = _hook_scope(item)
         on = "○" if item.disabled else "●"
         return on if own == ("project" if scope == "proj" else "global") else "─"
     return "─"
+
+
+def _mcp_on(server: Any) -> bool:
+    """On column: loaded in this project (not project-disabled, not parked)."""
+    return not (server.disabled or getattr(server, "parked", False))
 
 
 def _mcp_detail_text(server: Any) -> str:
@@ -4320,7 +4337,16 @@ def _toggle_plugin_scope(item: Any, scope: str) -> tuple[bool, str]:
 
 def _toggle_mcp_scope(item: Any, scope: str) -> tuple[bool, str]:
     if scope == "global":
-        return False, "MCP servers toggle per project only — use p"
+        if item.scope != "user":
+            return False, f"Only user-scope MCP servers toggle globally ({item.scope}) — use p"
+        want_parked = not getattr(item, "parked", False)
+        try:
+            set_mcp_global_disabled(item.name, disabled=want_parked)
+        except McpParkError as exc:
+            return False, str(exc)
+        except OSError as exc:
+            return False, f"Toggle failed: {exc}"
+        return True, f"{'Disabled' if want_parked else 'Enabled'} MCP {item.name} (global)"
     want_disabled = not item.disabled
     try:
         set_mcp_disabled(item.name, disabled=want_disabled)
@@ -4844,7 +4870,9 @@ SUBTAB_KEYMAP: dict[str, tuple[SubtabBinding, ...]] = {
         SubtabBinding((ord("p"),), "p:on",
                       "p=toggle On for this project (disabledMcpServers)",
                       False, _act_scope_toggle),
-        SubtabBinding((ord("g"),), "", "", False, _act_scope_toggle),
+        SubtabBinding((ord("g"),), "g:global",
+                      "g=toggle a user-scope server off/on for every project (parks its definition)",
+                      False, _act_scope_toggle),
     ),
     "skills": (
         SubtabBinding((ord("p"),), "p:project",

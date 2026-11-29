@@ -36,8 +36,8 @@ TUI 대시보드 실행. 최초 실행(마커 `~/.config/axt/onboarded` 부재) 
 |---|---|---|
 | `list` | — | 활성 플러그인의 MCP 서버 표 |
 | `info <name>` | 이름 | command/args/env 상세 |
-| `enable <name>` | 이름 | 현재 프로젝트의 `disabledMcpServers`에서 제거 |
-| `disable <name>` | 이름 | 현재 프로젝트의 `disabledMcpServers`에 추가 (Claude Code 재시작 필요) |
+| `enable <name> [--global]` | 이름 | 현재 프로젝트의 `disabledMcpServers`에서 제거. `--global`: 보관한 user scope 정의를 `axtParkedMcpServers`에서 `mcpServers`로 복원 |
+| `disable <name> [--global]` | 이름 | 현재 프로젝트의 `disabledMcpServers`에 추가 (Claude Code 재시작 필요). `--global`: user scope 정의를 `~/.claude.json` 최상위 `axtParkedMcpServers`로 옮겨 모든 프로젝트에서 끔 (같은 이름이 이미 있으면 거부) |
 
 ### 1.4b `axt hook` (3)
 | 서브명령 | 인자 | 설명 |
@@ -139,7 +139,7 @@ TUI 대시보드 실행. 최초 실행(마커 `~/.config/axt/onboarded` 부재) 
 - **Skills** — `# Skill Ver Vault Proj Glob Upd Cdx Link Meta Body Owner Source Path` (Cdx = Codex가 로드하는지(`~/.agents/skills`, `<project>/.agents/skills`, `$CODEX_HOME/skills` 중 하나가 이 스킬로 해석되면 ●). Owner = 내용을 관리하는 주체: `vault`(vault 저장소) / `installer`(`.agents/.skill-lock.json`이 소유) / `plugin` / `unmanaged`. Proj/Glob은 Claude가 실제로 읽는 `.claude/skills` 항목만 ●로 친다 — `.agents` 행은 source가 `user`/`project`여도 제외되며, 그 행에서 `g`/`p`를 누르면 `.claude/skills`에 링크를 만들어 Claude에 노출한다. `.claude/skills` 링크가 `.agents` 항목을 가리키면 두 행을 Claude 쪽 한 행으로 합친다. Meta = 세션마다 항상 로드되는 `- name: description` 추정 토큰, Context 탭의 스킬 집계와 동일. Body = 스킬 호출 시 로드되는 SKILL.md 본문(frontmatter 제외) 추정 토큰, SKILL.md가 없으면 `─`). 탐색 가능한 모든 위치(`~/.claude/skills`, `~/.agents[/skills]`, 프로젝트, plugin) + **어디에도 링크되지 않은 vault 항목**(Source=`vault`)까지 병합 표시
 - **Commands** — `# Command Ver Vault Proj Glob Upd Link Source Description`. Skills와 동일하게 링크되지 않은 vault 항목(Source=`vault`) 병합
 - **Agents** — `# Agent Ver Vault Proj Glob Upd Link Source Description`. Skills와 동일하게 링크되지 않은 vault 항목(Source=`vault`) 병합
-- **MCP** — `# Server Ver Vault Proj Glob Upd On Scope Transport Detail` (Ver는 plugin 소속 서버만. Proj `●` = project/`.mcp.json` 등록, Glob `●` = user(`~/.claude.json` 최상위) 등록, plugin/claude.ai/built-in은 둘 다 `─`. On = 현재 프로젝트 활성 상태 — MCP 활성화는 등록 스코프와 무관하게 항상 프로젝트 단위)
+- **MCP** — `# Server Ver Vault Proj Glob Upd On Scope Transport Detail` (Ver는 plugin 소속 서버만. Proj `●` = project/`.mcp.json` 등록, Glob `●` = user(`~/.claude.json` 최상위) 등록, `○` = user 서버를 전역으로 보관(`axtParkedMcpServers`)한 상태, plugin/claude.ai/built-in은 둘 다 `─`. On = 현재 프로젝트에서 실제로 로드되는지 — 프로젝트 비활성 또는 전역 보관이면 `○`)
 - **Hooks** — `# Event Ver Vault Proj Glob Upd Type Source Detail` (훅이 속한 설정 파일 스코프 쪽만 ●/○, 반대쪽 `─`)
 - **Plugins** — `# Plugin Ver Vault Proj Glob Upd Marketplace`
 - **Market** — `# Marketplace Upd Source Location Updated` (전역 레지스트리라 per-source 버전도 vault/project/global 스코프도 없어 Ver/Vault/Proj/Glob 4개 컬럼을 생략)
@@ -186,7 +186,7 @@ P           skill 전용 — PROJECT `.claude/skills` + `.agents/skills` 미러 
   - 해당 서브탭에서 값이 항상 동일한 컬럼(MCP/Hooks/Plugins의 `Vault` 등)은 순서가 바뀔 수 없으므로 순환에서 제외
 - **키 문법(통일 규칙)**: `p` = project 토글, `g` = global 토글, `Space` = 멀티 선택 마크, `s` = 정렬 컬럼 이동, `S` = 정렬 방향 토글, `y` = sync 계열(Vault의 project sync, Market의 marketplace sync), `e` = `$EDITOR` 편집, `x` = 제거 계열(확인 모달), `a` = 추가 계열, `i` = vault로 import(원본 이동 + 원위치 symlink; Skills/Commands/Agents, 마크 시 일괄. Owner=`installer` 스킬은 설치기가 갱신하므로 거부), `u` = 선택 항목 업데이트(check+apply) — Vault 포함 모든 서브탭 동일 (Vault의 `U`는 unlink-all)
 - **Plugins**: `p`/`g` = project/global settings의 `enabledPlugins` 토글, `x` uninstall (확인 모달), `u` update selected (check + apply)
-- **MCP**: `p` = On 토글 (현재 프로젝트 `disabledMcpServers`, built-in은 `enabledMcpServers` opt-in; global 활성 스코프 없음 — `g`는 안내 메시지). Proj/Glob은 등록 위치 표시로 읽기 전용 — `p`/`g`로 등록을 옮길 수 없음
+- **MCP**: `p` = On 토글 (현재 프로젝트 `disabledMcpServers`, built-in은 `enabledMcpServers` opt-in). `g` = user scope 서버만 전역 끄기/켜기 — 정의를 `mcpServers` ↔ `axtParkedMcpServers`로 옮김 (Claude Code에 전역 비활성 목록이 없어서). 다른 scope에서 `g`는 안내 메시지. Proj는 등록 위치 표시로 읽기 전용
 - **Hooks**: `p`/`g` 토글 (설정 파일 내 `hooks`↔`disabledHooks` 이동 — user 파일 훅은 `g`, project/local 파일 훅은 `p`, plugin 훅은 읽기 전용), `v` preview (dry-run)
 - **Skills**: `p`/`g` = `.claude/skills` / `~/.claude/skills`에 symlink 링크/해제 (실제 파일·디렉터리는 삭제하지 않음 — symlink만 해제), `a` link (path 입력), `x` unlink (확인 모달), `i` import to vault (원본 이동 + 원위치 symlink; plugin 소속·이미 vault인 항목은 거부), `u` update selected (check + apply)
 - **Market**: `a` add (2-step source+name 입력), `y` sync (무조건 sync — `s`/`S`는 정렬), `u` update selected (check + apply, 원격이 앞설 때만 sync), `x` remove (확인). `p`/`g`는 안내 메시지 (전역 레지스트리)
@@ -280,10 +280,12 @@ Plan 라벨 + "API-rate estimates" 캡션(구독 청구액이 아님을 명시) 
 - `link_skill`, `unlink_skill` (Windows fail-safe)
 
 ### 3.8 mcp (Section 4)
-- 타입: `McpServerInfo` (name, pluginId, command, args, env, disabled)
+- 타입: `McpServerInfo` (name, pluginId, command, args, env, disabled, parked; `active` = 둘 다 아님)
 - `list_mcp_servers(installed_plugins)` — plugin.json에서 mcpServers 추출
 - `collect_mcp_servers(...)` — plugin + user/project/.mcp.json + claude.ai 커넥터(`claudeAiMcpEverConnected`, scope `claude.ai`) + built-in(`BUILTIN_MCP_SERVERS`, scope `built-in`) 병합. opt-out 소스는 `disabledMcpServers`, built-in은 opt-in(`enabledMcpServers`) 반영
 - `set_mcp_disabled(name, disabled=...)` — `~/.claude.json` `projects[<dir>]` 토글 (프로젝트 단위). built-in은 `enabledMcpServers`, 그 외는 `disabledMcpServers`
+- `set_mcp_global_disabled(name, disabled=...)` — user scope 정의를 `mcpServers` ↔ `PARKED_MCP_KEY`(`axtParkedMcpServers`) 사이로 옮김 (전역). 대상에 같은 이름이 있으면 `McpParkError`로 거부. Claude Code는 이 키를 무시하고 파일을 다시 쓸 때 보존한다
+- `collect_mcp_servers`는 보관된 서버도 scope `user`, `parked=True`로 돌려준다 (복원용). 컨텍스트 분석·update 점검은 `active`/`parked`로 제외
 
 ### 3.9 commands / agents (Section 4)
 - 타입: `CommandSource | AgentSource = "user"|"project"|"plugin"`

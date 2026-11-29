@@ -259,7 +259,7 @@ def cli_mcp_list(args) -> int:
         return 0
     _print_list_header(f" {'Server'.ljust(24)} {'Scope'.ljust(13)} {'Transport'.ljust(10)} Detail", 78)
     for s in servers:
-        flag = _red(" [disabled]") if s.disabled else ""
+        flag = _red(" [parked: off globally]") if s.parked else (_red(" [disabled]") if s.disabled else "")
         print(f" {s.name.ljust(24)} {s.scope.ljust(13)} {s.transport.ljust(10)} {_mcp_detail(s)}{flag}")
     _print_count_footer(len(servers), "MCP server")
     return 0
@@ -267,7 +267,9 @@ def cli_mcp_list(args) -> int:
 
 def cli_mcp_info(args) -> int:
     servers = collect_mcp_servers(_active_plugins())
-    server = next((s for s in servers if s.name == args.name), None)
+    # A live definition wins over a parked copy of the same name.
+    server = next((s for s in servers if s.name == args.name and not s.parked), None) \
+        or next((s for s in servers if s.name == args.name), None)
     if not server:
         print(_red(f'MCP server "{args.name}" not found.'))
         return 1
@@ -285,18 +287,37 @@ def cli_mcp_info(args) -> int:
             print(f"Env: {json.dumps(mask_env(server.env_dict))}")
     elif server.url:
         print(f"URL: {server.url}")
+    if server.parked:
+        print(_red("Disabled globally (parked; `axt mcp enable --global` restores it)"))
     if server.disabled:
         print(_red("Disabled in current project"))
     return 0
 
 
+def _cli_mcp_global(name: str, *, disabled: bool) -> int:
+    try:
+        set_mcp_global_disabled(name, disabled=disabled)
+    except McpParkError as exc:
+        print(_red(str(exc)))
+        return 1
+    if disabled:
+        print(_yellow(f'○ MCP "{name}" disabled globally (definition parked). Restart Claude Code to apply.'))
+    else:
+        print(_green(f'✓ MCP "{name}" enabled globally (definition restored). Restart Claude Code to apply.'))
+    return 0
+
+
 def cli_mcp_enable(args) -> int:
+    if getattr(args, "global_", False):
+        return _cli_mcp_global(args.name, disabled=False)
     set_mcp_disabled(args.name, disabled=False)
     print(_green(f'✓ MCP "{args.name}" enabled (project). Restart Claude Code to apply.'))
     return 0
 
 
 def cli_mcp_disable(args) -> int:
+    if getattr(args, "global_", False):
+        return _cli_mcp_global(args.name, disabled=True)
     set_mcp_disabled(args.name, disabled=True)
     print(_yellow(f'○ MCP "{args.name}" disabled (project). Restart Claude Code to apply.'))
     return 0
@@ -1250,8 +1271,11 @@ def build_parser() -> argparse.ArgumentParser:
     sp_mcp = sub.add_parser("mcp", help="View and toggle MCP servers").add_subparsers(dest="action", required=True)
     p = sp_mcp.add_parser("list", help="List MCP servers from active plugins"); p.set_defaults(func=cli_mcp_list)
     p = sp_mcp.add_parser("info", help="Show MCP server details"); p.add_argument("name"); p.set_defaults(func=cli_mcp_info)
-    p = sp_mcp.add_parser("enable", help="Enable an MCP server in this project"); p.add_argument("name"); p.set_defaults(func=cli_mcp_enable)
-    p = sp_mcp.add_parser("disable", help="Disable an MCP server in this project"); p.add_argument("name"); p.set_defaults(func=cli_mcp_disable)
+    _mcp_global_help = "user-scope servers only: move the definition out of (or back into) ~/.claude.json mcpServers, for every project"
+    p = sp_mcp.add_parser("enable", help="Enable an MCP server in this project (--global: restore a parked user server)"); p.add_argument("name")
+    p.add_argument("--global", dest="global_", action="store_true", help=_mcp_global_help); p.set_defaults(func=cli_mcp_enable)
+    p = sp_mcp.add_parser("disable", help="Disable an MCP server in this project (--global: park a user server)"); p.add_argument("name")
+    p.add_argument("--global", dest="global_", action="store_true", help=_mcp_global_help); p.set_defaults(func=cli_mcp_disable)
 
     # hook
     sp_hook = sub.add_parser("hook", help="View and toggle hooks").add_subparsers(dest="action", required=True)
