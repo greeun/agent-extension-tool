@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Callable, Optional
 
 from axt.core import (
-    AXT_CONFIG_DIR, PATHS,
+    AXT_CONFIG_DIR, PATHS, __version__,
     list_marketplaces, get_marketplace_version, sync_marketplace, pooled_map,
     read_json, write_json_atomic, list_installed_plugins, find_plugin_source_dir,
     get_marketplace_plugin_entry,
@@ -519,7 +519,8 @@ def _update_status_cache_path() -> Path:
 
 
 def save_cached_update_statuses(statuses: list[UpdateStatus], checked_at: str) -> None:
-    payload = {"checkedAt": checked_at, "statuses": [asdict(s) for s in statuses]}
+    payload = {"checkedAt": checked_at, "axtVersion": __version__,
+               "statuses": [asdict(s) for s in statuses]}
     write_json_atomic(_update_status_cache_path(), payload)
 
 
@@ -530,6 +531,10 @@ def load_cached_update_statuses() -> tuple[list[UpdateStatus], Optional[str]]:
     except (OSError, ValueError):  # unreadable / invalid JSON — stale, not fatal
         return [], None
     if not isinstance(data, dict):
+        return [], None
+    # Results computed by another axt version are stale by definition: a fix
+    # to a checker must not keep showing its old error until the TTL expires.
+    if data.get("axtVersion") != __version__:
         return [], None
     out: list[UpdateStatus] = []
     for entry in data.get("statuses") or []:
