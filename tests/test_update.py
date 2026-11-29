@@ -593,6 +593,24 @@ def test_update_status_cache_missing_or_corrupt(tmp_path, monkeypatch):
     assert axt.update.load_cached_update_statuses() == ([], None)
 
 
+def test_update_status_cache_from_other_axt_version_is_stale(tmp_path, monkeypatch):
+    """A cache written by another axt version is discarded even inside the
+    TTL, so a fixed checker's old error ('!') does not linger after upgrade."""
+    monkeypatch.setattr("axt.update.AXT_CONFIG_DIR", tmp_path)
+    US = axt.update.UpdateStatus
+    axt.update.save_cached_update_statuses([US("plugin", "p@m", 1, "1", "?", False, error="e")],
+                                           "2026-07-05T00:00:00.000Z")
+    p = tmp_path / "cache" / "update-status.json"
+    data = json.loads(p.read_text())
+    assert data["axtVersion"] == axt.update.__version__
+    data["axtVersion"] = "0.0.0"
+    p.write_text(json.dumps(data))
+    assert axt.update.load_cached_update_statuses() == ([], None)
+    del data["axtVersion"]                      # pre-versioned cache file
+    p.write_text(json.dumps(data))
+    assert axt.update.load_cached_update_statuses() == ([], None)
+
+
 # ─── Gap-code additions (Phase C, Agent C) ───────────────────────────────────
 
 
