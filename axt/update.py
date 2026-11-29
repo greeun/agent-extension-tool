@@ -19,6 +19,7 @@ from axt.core import (
     AXT_CONFIG_DIR, PATHS,
     list_marketplaces, get_marketplace_version, sync_marketplace, pooled_map,
     read_json, write_json_atomic, list_installed_plugins, find_plugin_source_dir,
+    get_marketplace_plugin_entry,
     _read_plugin_manifest, _parse_plugin_id, is_git_repo, read_sha_file, _git,
     update_installed_plugin,
     get_marketplace_plugin_source, clone_plugin_source,
@@ -114,7 +115,9 @@ def _materialize_dir(src: Path, dest: Path) -> None:
     backup = None
     try:
         staged = tmp / "staged"
-        shutil.copytree(src, staged)          # dest untouched during the copy
+        # Never ship the marketplace's own `.git` (a `"source": "./"` plugin
+        # IS the marketplace root); Claude Code's cache omits it too.
+        shutil.copytree(src, staged, ignore=shutil.ignore_patterns(".git"))
         if dest.exists():
             backup = dest.with_name(dest.name + ".axt-bak")
             if backup.exists():
@@ -142,8 +145,16 @@ def _plugin_source_version(plugin_id: str, mk_install_loc: str) -> tuple[str, Op
     src = find_plugin_source_dir(mk_install_loc, name)
     if src is None:
         return "?", "plugin source not found in marketplace"
-    manifest = _read_plugin_manifest(src)
-    return (manifest.get("version") or "unknown"), None
+    return _plugin_version_at(src, mk_install_loc, name), None
+
+
+def _plugin_version_at(src: Path, mk_install_loc: str, pname: str) -> str:
+    """Declared version of an in-tree plugin: its plugin.json, else the
+    marketplace entry (plugins defined only in marketplace.json)."""
+    ver = _read_plugin_manifest(src).get("version")
+    if not ver:
+        ver = get_marketplace_plugin_entry(mk_install_loc, pname).get("version")
+    return ver if isinstance(ver, str) and ver.strip() else "unknown"
 
 
 def _external_plugin_status(p, source: dict) -> UpdateStatus:
@@ -227,8 +238,7 @@ def _plugin_apply(name: str, no_sync: bool = False) -> UpdateResult:
     src = find_plugin_source_dir(loc, pname)
     if src is None:
         return UpdateResult("plugin", plugin_id, "?", "?", False, "error", error="plugin source not found")
-    manifest = _read_plugin_manifest(src)
-    new_ver = manifest.get("version") or "unknown"
+    new_ver = _plugin_version_at(src, loc, pname)
     new_sha = _full_head_sha(loc)
     new_path = str(Path(PATHS.plugin_cache) / mk / pname / new_ver)
     _materialize_dir(Path(src), Path(new_path))
