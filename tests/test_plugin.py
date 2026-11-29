@@ -533,3 +533,18 @@ def test_remove_installed_plugin_resets_non_dict_registry(tmp_path: Path):
     assert isinstance(data, dict)
     assert data["version"] == 2
     assert data["plugins"] == {}
+
+
+def test_find_plugin_source_dir_marketplace_defined_root(tmp_path: Path):
+    # taste-skill-shaped: `"source": "./"` and no plugin.json anywhere — the
+    # manifest lives in the marketplace entry, so the declared dir is the plugin.
+    mk = tmp_path / "mk"
+    _write_marketplace(mk, [{"name": "ts", "version": "2.5.1", "source": "./"}])
+    (mk / "skills" / "ts").mkdir(parents=True)
+    assert axt.find_plugin_source_dir(mk, "ts") == mk / "."
+
+
+def test_find_plugin_source_dir_declared_dir_missing_is_none(tmp_path: Path):
+    mk = tmp_path / "mk"
+    _write_marketplace(mk, [{"name": "ts", "source": "./gone"}])
+    assert axt.find_plugin_source_dir(mk, "ts") is None

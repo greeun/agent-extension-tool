@@ -630,3 +630,58 @@ def test_check_all_updates_types_filter_skips_other_updaters_entirely(monkeypatc
     called.clear()
     assert len(check_all_updates()) == 3
     assert sorted(called) == ["marketplace", "plugin", "skill"]
+
+
+def _make_marketplace_defined_plugin(tmp_path, version="2.5.1"):
+    """taste-skill-shaped marketplace: the plugin is the marketplace root
+    (`"source": "./"`), defined only in marketplace.json — no plugin.json."""
+    mk_loc = tmp_path / "marketplaces" / "ts"
+    (mk_loc / ".claude-plugin").mkdir(parents=True)
+    (mk_loc / ".claude-plugin" / "marketplace.json").write_text(json.dumps({
+        "name": "ts", "plugins": [{"name": "ts", "version": version, "source": "./",
+                                    "skills": ["./skills/ts"]}]}))
+    (mk_loc / "skills" / "ts").mkdir(parents=True)
+    (mk_loc / "skills" / "ts" / "SKILL.md").write_text("---\nname: ts\n---\n")
+    (mk_loc / ".git").mkdir()
+    (mk_loc / ".git" / "HEAD").write_text("ref: refs/heads/main\n")
+    (mk_loc / ".gcs-sha").write_text("d" * 40)
+    km = tmp_path / "known_marketplaces.json"
+    km.write_text(json.dumps({"ts": {
+        "source": {"source": "github", "repo": "o/r"},
+        "installLocation": str(mk_loc), "lastUpdated": "2026-01-01T00:00:00.000Z",
+    }}))
+    return km, mk_loc
+
+
+def _ip_with(tmp_path, pid, version):
+    ip = tmp_path / "installed_plugins.json"
+    ip.write_text(json.dumps({"version": 2, "plugins": {pid: [{
+        "scope": "user", "installPath": "x", "version": version,
+        "installedAt": "2026-01-01T00:00:00.000Z", "lastUpdated": "2026-01-01T00:00:00.000Z",
+        "gitCommitSha": "a" * 40,
+    }]}}))
+    return ip
+
+
+def test_plugin_check_marketplace_defined_plugin_up_to_date(tmp_path, monkeypatch):
+    km, _ = _make_marketplace_defined_plugin(tmp_path, version="2.5.1")
+    ip = _ip_with(tmp_path, "ts@ts", "2.5.1")
+    monkeypatch.setattr("axt.PATHS", axt.Paths(known_marketplaces=km, installed_plugins=ip))
+    monkeypatch.setattr("axt.update.get_marketplace_version",
+                        lambda p, n: axt.core.VersionInfo(current="a", remote="a", updatable=False))
+    s = [x for x in axt.update.check_all_updates(types=["plugin"]) if x.name == "ts@ts"][0]
+    assert s.error is None and s.updatable is False and s.available == "2.5.1"
+
+
+def test_plugin_apply_marketplace_defined_plugin(tmp_path, monkeypatch):
+    km, _ = _make_marketplace_defined_plugin(tmp_path, version="2.6.0")
+    ip = _ip_with(tmp_path, "ts@ts", "2.5.1")
+    cache = tmp_path / "cache"
+    monkeypatch.setattr("axt.PATHS", axt.Paths(
+        known_marketplaces=km, installed_plugins=ip, plugin_cache=cache))
+    res = axt.update.apply_updates([("plugin", "ts@ts")], no_sync=True)[0]
+    assert res.error is None and res.updated is True and res.after == "2.6.0"
+    dest = cache / "ts" / "ts" / "2.6.0"
+    assert (dest / "skills" / "ts" / "SKILL.md").exists()
+    assert not (dest / ".git").exists()      # marketplace's own repo is not shipped
+    assert json.loads(ip.read_text())["plugins"]["ts@ts"][0]["version"] == "2.6.0"

@@ -49,7 +49,7 @@ from dataclasses import dataclass, field, replace as dc_replace
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Optional, Sequence, TypeVar
 
-__version__ = "1.25.0"
+__version__ = "1.25.1"
 
 T = TypeVar("T")
 
@@ -730,11 +730,20 @@ def get_marketplace_plugin_source(marketplace_dir: os.PathLike[str] | str, plugi
       - a dict ``{"source": "url"|"git-subdir"|"github", "url"/"repo", "sha", …}``
         — the plugin lives in an *external* git repo, not copied into the tree.
     """
+    entry = get_marketplace_plugin_entry(marketplace_dir, plugin_name)
+    return entry.get("source") if entry else None
+
+
+def get_marketplace_plugin_entry(marketplace_dir: os.PathLike[str] | str, plugin_name: str) -> dict[str, Any]:
+    """The whole `plugins[]` entry a marketplace declares for `plugin_name`,
+    or `{}`. A marketplace may define a plugin entirely in this entry (name,
+    version, skills…) with no `plugin.json` in the plugin dir — Claude Code
+    accepts that layout, so callers fall back to it for the manifest."""
     man = _read_marketplace_manifest(marketplace_dir)
     for entry in man.get("plugins") or []:
         if isinstance(entry, dict) and entry.get("name") == plugin_name:
-            return entry.get("source")
-    return None
+            return entry
+    return {}
 
 
 def find_plugin_source_dir(marketplace_dir: os.PathLike[str] | str, plugin_name: str) -> Optional[Path]:
@@ -746,17 +755,22 @@ def find_plugin_source_dir(marketplace_dir: os.PathLike[str] | str, plugin_name:
     None here — those are cloned on demand via `clone_plugin_source`.
     """
     mk = Path(marketplace_dir)
-    candidates: list[Path] = []
+    declared: Optional[Path] = None
     src = get_marketplace_plugin_source(mk, plugin_name)
     if isinstance(src, str) and src.strip():
         rel = Path(src)
-        candidates.append(rel if rel.is_absolute() else (mk / rel))
-    candidates += [mk / "plugins" / plugin_name, mk / plugin_name, mk]
+        declared = rel if rel.is_absolute() else (mk / rel)
+    candidates = ([declared] if declared else []) + [mk / "plugins" / plugin_name, mk / plugin_name, mk]
     for d in candidates:
         if (d / ".claude-plugin" / "plugin.json").exists():
             return d
         if (d / "plugin.json").exists():
             return d
+    # A marketplace-defined plugin (manifest lives in the marketplace entry,
+    # no plugin.json on disk — e.g. taste-skill's `"source": "./"`): the
+    # declared directory itself is the plugin.
+    if declared is not None and declared.is_dir():
+        return declared
     return None
 
 
