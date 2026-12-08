@@ -120,7 +120,7 @@ def test_parser_registers_all_command_groups():
     # TC-SMOKE-010
     assert set(_subparser_choices(axt.build_parser())) == {
         "tui", "context", "market", "mcp", "hook", "plan",
-        "plugin", "project", "skill", "command", "agent", "usage", "vault", "update",
+        "plugin", "project", "skill", "command", "agent", "usage", "vault", "update", "memory",
     }
 
 
@@ -136,8 +136,8 @@ def test_leaf_subcommand_count_matches_features_inventory():
     expected = int(documented.group(1))
     if not axt.is_symlink_supported():
         # link / unlink for skill, command and agent, plus `vault import`
-        # need symlinks and are not registered
-        expected -= 7
+        # and `vault unlink-all` need symlinks and are not registered
+        expected -= 8
     leaves = _leaf_subcommands(axt.build_parser())
     assert len(leaves) == expected, sorted(leaves)
 

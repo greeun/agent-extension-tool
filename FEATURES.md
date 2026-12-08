@@ -5,7 +5,7 @@
 > **v1.0.0: Claude-only.** 이전 multi-platform (v0.2.x) 지원은 제거되었다. 사용량 / 비용 / 플랜 / 컨텍스트 분석은 모두 Claude 한정.
 
 집계 결과:
-- **CLI 명령**: 14개 그룹 × 총 48개 서브명령 (`tui` 포함)
+- **CLI 명령**: 15개 그룹 × 총 52개 서브명령 (`tui` 포함)
 - **TUI 탭**: 3개 메인(Extensions / Context / Usage) + Extensions 8개 서브탭 + Context 2개 서브탭
 - **Usage 플랫폼**: Claude 단일 → `UnifiedUsageEntry` 어댑터 → 모델별 pricing
 
@@ -20,8 +20,15 @@ TUI 대시보드 실행. 최초 실행(마커 `~/.config/axt/onboarded` 부재) 
 
 ### 1.2 `axt context` (1)
 세션 시작 컨텍스트 사용량 분석.
-- 옵션: `--detail`, `--json`, `--category <name>`, `--model <id>`
-- 출력: 카테고리별 토큰/비용 표 또는 JSON
+- 옵션: `--detail`, `--json`, `--category <name>`, `--scope {project,global}`, `--model <id>`
+- `--detail`은 TUI Context 탭 Project 서브탭처럼 소스를 항목 단위로 보여 준다. `--scope`는 TUI의 Scope 열 값으로 행을 거른다(`project` = 현재 프로젝트가 더하는 소스, `global` = 모든 세션 공통). 합계·사용률은 세션 전체 값 그대로
+- 출력: 카테고리별 토큰/비용 표 또는 JSON(소스마다 `scope` 포함)
+
+### 1.2a `axt memory` (2)
+| 서브명령 | 인자 | 설명 |
+|---|---|---|
+| `list` | `--project <dir>` (기본 현재 폴더) | 프로젝트의 Claude 메모리 파일(`~/.claude/projects/<key>/memory/*.md`) 목록, `MEMORY.md` 먼저 |
+| `delete <name>...` | 이름(`.md` 생략 가능) + `--project <dir>` + `-y/--yes` | TUI Context Project `d`와 같다. 확인 프롬프트 후 파일을 지우고 `MEMORY.md`에서 해당 줄을 제거(`delete_memory_file`). 없는 이름이 있으면 종료 코드 1 |
 
 ### 1.3 `axt market` (4)
 | 서브명령 | 인자 | 설명 |
@@ -72,18 +79,20 @@ TUI 대시보드 실행. 최초 실행(마커 `~/.config/axt/onboarded` 부재) 
 | `status` | — | profile vs 실제 symlink 비교. `agentsMirror` 항목은 `(.agents mirror)` 표기로 함께 표시 |
 
 ### 1.8 `axt skill` (3)
+`link`/`unlink`는 이름을 여러 개 받는다(TUI Space 표시 후 일괄 `p`/`g`에 해당). 이름별로 결과를 출력하고 하나라도 실패하면 종료 코드 1. `-n/--name`은 이름이 하나일 때만.
+
 | 서브명령 | 인자 | 설명 |
 |---|---|---|
 | `list` | — | 독립형 스킬 표 |
-| `link <name\|path>` | 이름 또는 경로 + `-n/--name` + `--scope {global,project}` (기본 global) | TUI Skills `g`/`p`와 같다. 목록에 있는 모든 위치(user·project·`.agents`·plugin·vault)의 항목을 이름으로 찾아 해석된 실체를 `~/.claude/skills` 또는 `./.claude/skills`에 symlink. 목록에 없는 경로도 받는다. 같은 이름이 서로 다른 실체로 여럿이면 후보를 출력하고 경로 지정을 요구. 이미 그 범위에 있으면 거부. project 범위에 vault 항목을 연결하면 `.axt-profile.json`에 기록해 `project sync`가 유지 (Windows 미지원) |
-| `unlink <name>` | 이름 + `--scope {global,project}` | 그 범위의 symlink만 제거(실제 디렉터리는 거부). 대상이 사라진 링크도 이름으로 제거. project 범위는 프로필 항목도 제거 |
+| `link <name\|path>...` | 이름 또는 경로 + `-n/--name` + `--scope {global,project}` (기본 global) | TUI Skills `g`/`p`와 같다. 목록에 있는 모든 위치(user·project·`.agents`·plugin·vault)의 항목을 이름으로 찾아 해석된 실체를 `~/.claude/skills` 또는 `./.claude/skills`에 symlink. 목록에 없는 경로도 받는다. 같은 이름이 서로 다른 실체로 여럿이면 후보를 출력하고 경로 지정을 요구. 이미 그 범위에 있으면 거부. project 범위에 vault 항목을 연결하면 `.axt-profile.json`에 기록해 `project sync`가 유지 (Windows 미지원) |
+| `unlink <name>...` | 이름 + `--scope {global,project}` | 그 범위의 symlink만 제거(실제 디렉터리는 거부). 대상이 사라진 링크도 이름으로 제거. project 범위는 프로필 항목도 제거 |
 
 ### 1.8a `axt command` / `axt agent` (각 3)
 | 서브명령 | 인자 | 설명 |
 |---|---|---|
 | `list` | — | TUI Commands/Agents 서브탭과 같은 목록(user·project·plugin·링크 안 된 vault 항목) + Vault/Proj/Glob 표시 |
-| `link <name\|path>` | 이름(`.md` 생략 가능) 또는 `.md` 경로 + `-n/--name` + `--scope {global,project}` | `skill link`와 같은 규칙으로 `~/.claude/{commands,agents}/` 또는 `./.claude/...`에 `.md` symlink |
-| `unlink <name>` | 이름 + `--scope {global,project}` | `skill unlink`와 같은 규칙 |
+| `link <name\|path>...` | 이름(`.md` 생략 가능) 또는 `.md` 경로 + `-n/--name` + `--scope {global,project}` | `skill link`와 같은 규칙으로 `~/.claude/{commands,agents}/` 또는 `./.claude/...`에 `.md` symlink |
+| `unlink <name>...` | 이름 + `--scope {global,project}` | `skill unlink`와 같은 규칙 |
 
 ### 1.8b `axt update` (1)
 플러그인/마켓플레이스/git-backed 스킬·명령·에이전트/MCP(리포트)/Claude Code 바이너리 업데이트 확인 및 적용.
@@ -104,13 +113,15 @@ TUI 대시보드 실행. 최초 실행(마커 `~/.config/axt/onboarded` 부재) 
 | `blocks` | 5h 빌링 블록 (옵션 `--active`) |
 | `session <id>` | 세션 prefix 매칭 상세 |
 
-### 1.10 `axt vault` (7)
+### 1.10 `axt vault` (9)
 | 서브명령 | 인자 | 설명 |
 |---|---|---|
 | `list` | — | vault의 모든 확장 표. 저장소 단위 clone(루트에 SKILL.md가 없는 `<repo>/skills/<name>/SKILL.md`)은 하위 스킬을 각자 이름으로 표시 — 이름이 겹치면 최상위 스킬 우선 |
 | `migrate` | — | `~/.claude/skills,commands,agents` → vault 이동 — 대상 없는(broken) 심볼릭 링크는 이동하지 않고 리포트만 함(삭제 안 함) |
 | `add <path>` | 경로 + `-t/--type` | vault 추가 (파일/디렉터리 복사) |
 | `import <type> <name\|path>...` | skill/command/agent + 이름들 + `--from {global,project}` | TUI `i`와 같다. 원본을 vault로 옮기고 원위치에 symlink를 남긴다(`add`는 복사). 원본이 이미 symlink(예: `skill link <path>`로 연결한 저장소)이면 옮기지 않고 vault 항목을 같은 실체를 가리키는 링크로 등록한다. plugin 소속·`.skill-lock.json` 설치기 소유 항목은 거부, 이미 vault면 건너뜀. project 원본은 `.axt-profile.json`에 기록(`.agents/skills` 원본은 `agentsMirror`). 이름별로 결과를 출력하고 하나라도 실패하면 종료 코드 1 (Windows 미지원) |
+| `scan` | `--full` `-v/--verbose` `--json` | TUI Vault `f`/`F`와 같다. 모든 Claude 프로젝트(`~/.claude/projects`)를 스캔해 vault 항목별 사용 프로젝트 수(Used)와 목록을 출력하고 TUI와 같은 스캔 캐시(`vault-scan-index.json`)를 갱신. `--full`은 프로젝트 설정의 활성 플러그인도 센다 |
+| `unlink-all <type> <name>...` | skill/command/agent + 이름들 + `-y/--yes` | TUI Vault `U`와 같다. 먼저 새로 스캔한 뒤 그 항목을 쓰는 모든 프로젝트에서 symlink와 `.axt-profile.json` 항목을 제거. 대상 프로젝트를 보여 주고 확인을 묻는다. 스캔 캐시는 기존 모드를 유지해 갱신 (Windows 미지원) |
 | `install <marketplace> <name>` | 마켓 + 이름 + `-t/--type` (기본 `skill`) | 마켓→vault 직접 설치 |
 | `link-global <type> <name>` | 타입 + 이름 + `--mirror-agents` `--force-agents` | `~/.claude/{type}s/`에 symlink. `--mirror-agents`(skill 한정)로 `~/.agents/skills/`에도 vault를 직접 가리키는 symlink 병행 생성 — `.skill-lock.json`(서드파티 설치기 소유 표시)이 같은 이름을 소유하면 기본 거부, `--force-agents`로 강제. lock에 없는 이름은 미러 가능 |
 | `unlink-global <type> <name>` | 타입 + 이름 + `--mirror-agents` | symlink 제거. `--mirror-agents`로 `~/.agents/skills/`의 대응 symlink도 제거 (이 vault 항목을 가리킬 때만) |
@@ -263,6 +274,7 @@ Plan 라벨 + "API-rate estimates" 캡션(구독 청구액이 아님을 명시) 
 - `link_to_project_agents`, `unlink_from_project_agents`, `project_agents_dir` — 같은 미러를 `<project>/.agents/skills/`에 생성/제거하고 `.axt-profile.json`의 `agentsMirror`에 기록/삭제. `sync_project`가 이 선언을 기준으로 프로젝트 `.agents/skills/`를 조정. 프로젝트 `.agents`가 `~/.agents`와 같으면(HOME) 전역 미러와 충돌하므로 거부/건너뜀
 - `import_to_vault`, `migrate_to_vault`
 - `list_file_items`, `link_file_item`, `unlink_file_item`, `import_file_item`, `file_scope_dir`, `file_item_in_scope`, `file_item_in_vault` — Skills/Commands/Agents 행 단위 동작. TUI `p`/`g`/`i`와 CLI `skill|command|agent link/unlink`, `vault import`가 함께 사용. 거부는 `ItemActionRefused`(이미 vault면 하위 클래스 `ItemAlreadyInVault`)
+- `project_memory_dir`, `list_memory_files`, `delete_memory_file` — 프로젝트 메모리 파일. Context 분석의 memory 행, TUI Project `d`, CLI `memory list/delete`가 함께 사용
 - **Windows 미지원**: symlink 생성 fail-safe 메시지
 
 ### 3.5 marketplace (Section 5)

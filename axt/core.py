@@ -49,7 +49,7 @@ from dataclasses import dataclass, field, replace as dc_replace
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Optional, Sequence, TypeVar
 
-__version__ = "1.27.0"
+__version__ = "1.28.0"
 
 T = TypeVar("T")
 
@@ -5221,6 +5221,24 @@ def _strip_memory_index_line(index_path: Path, filename: str) -> None:
                 pass
 
 
+def project_memory_dir(home: os.PathLike[str] | str,
+                       project_dir: os.PathLike[str] | str) -> Path:
+    """`<home>/.claude/projects/<encoded project>/memory` — where Claude Code
+    keeps a project's auto-memory (the Context tab's `memory` rows)."""
+    key = _encode_project_dir_name(os.path.abspath(project_dir))
+    return Path(home) / ".claude" / "projects" / key / "memory"
+
+
+def list_memory_files(home: os.PathLike[str] | str,
+                      project_dir: os.PathLike[str] | str) -> list[Path]:
+    """A project's memory markdown files: `MEMORY.md` (the index) first, then
+    the rest by name. Empty when the project has no memory directory."""
+    mem = project_memory_dir(home, project_dir)
+    names = sorted(f for f in _safe_listdir(mem) if f.endswith(".md"))
+    names.sort(key=lambda f: f != "MEMORY.md")
+    return [mem / f for f in names if (mem / f).is_file()]
+
+
 def delete_memory_file(path: os.PathLike[str] | str) -> None:
     """Delete one memory markdown file (`~/.claude/projects/<key>/memory/*.md`)
     and drop its line from the sibling `MEMORY.md` index, if any."""
@@ -5467,8 +5485,6 @@ def collect_context_sources(
     # 3. settings. Project settings live in the project tree
     # (<proj>/.claude/settings*.json) — that's what Claude Code actually
     # reads; ~/.claude/projects/<key>/ only holds transcripts and memory.
-    project_settings_key = _encode_project_dir_name(proj)
-    project_settings_dir = home / ".claude" / "projects" / project_settings_key
     candidates_settings = [
         ("settings.json (global)", home / ".claude" / "settings.json", "global"),
         ("settings.local.json (global)", home / ".claude" / "settings.local.json", "global"),
@@ -5481,7 +5497,7 @@ def collect_context_sources(
             sources.append(_make_src(name, "settings", str(p), content, actionable=True, scope=scope))
 
     # 4. memory
-    memory_dir = project_settings_dir / "memory"
+    memory_dir = project_memory_dir(home, proj)
     main = memory_dir / "MEMORY.md"
     main_content = _safe_read_text(main)
     if main_content is not None:
