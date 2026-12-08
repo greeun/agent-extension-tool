@@ -274,7 +274,9 @@ def test_read_only_commands_do_not_touch_the_real_home(tmp_path: Path, monkeypat
     another window writes to `~/.claude/projects` constantly, and that is not
     this test's business."""
     # TC-SMOKE-016
-    real_axt_config = Path(axt.AXT_CONFIG_DIR)
+    # conftest points axt.AXT_CONFIG_DIR at a tmp dir for every test; the
+    # real dir is what `_axt_config_dir()` derives from the real HOME/env.
+    real_axt_config = Path(axt.core._axt_config_dir())
     real_home = Path(axt.HOME)
     watched_dirs = [real_axt_config, real_home / ".axt"]
     watched_files = [

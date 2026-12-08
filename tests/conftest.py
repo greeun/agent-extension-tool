@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+import threading
 from pathlib import Path
 
 import pytest
@@ -47,6 +48,29 @@ def _isolate_cwd(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     still call `monkeypatch.chdir(...)` themselves, which overrides this.
     """
     monkeypatch.chdir(tmp_path)
+
+
+@pytest.fixture(autouse=True)
+def _isolate_axt_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """Point axt's own config/cache dir at a tmp dir for every test, and wait
+    for axt's background workers before the patches are undone.
+
+    The Vault tab kicks a daemon scan thread (`axt-vault-scan`) on entry and
+    at launch. Its worker writes `<AXT_CONFIG_DIR>/cache/vault-scan-index.json`
+    when it finishes — after a fast test has already torn down, so it wrote
+    the developer's real `~/.config/axt` cache (once with an empty index).
+    Joining here, before monkeypatch restores the module globals, keeps
+    every write inside this test's tmp dir. Tests that need a specific dir
+    still patch `axt.AXT_CONFIG_DIR` themselves, which overrides this.
+    """
+    cfg = tmp_path / "axt-config"
+    monkeypatch.setattr("axt.AXT_CONFIG_DIR", cfg)
+    monkeypatch.setattr("axt.AXT_CONFIG_PATH", cfg / "config.json")
+    monkeypatch.setattr("axt.CACHE_DIR_FOR_USAGE", cfg / "cache")
+    yield
+    for t in threading.enumerate():
+        if t.name.startswith("axt-") and t is not threading.current_thread():
+            t.join(timeout=30)
 
 
 @pytest.fixture
