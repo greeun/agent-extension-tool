@@ -60,7 +60,7 @@ axt/                    → Package
 pyproject.toml          → Package metadata; entry = axt:main
 README.md               → User-facing install/usage doc
 DESIGN.md               → Rationale for the cst-style rewrite + Phase-C package split
-FEATURES.md             → Feature inventory (48 subcommands, 3 main TUI tabs: Extensions/Context/Usage)
+FEATURES.md             → Feature inventory (52 subcommands, 3 main TUI tabs: Extensions/Context/Usage)
 SKILL.md                → Claude Skill manifest exposing axt to Claude Code
 tests/                  → pytest suite, one test_*.py per domain (paths, json_io,
                           settings, vault, marketplace, plugin, skill, mcp,
@@ -94,15 +94,16 @@ tests/                  → pytest suite, one test_*.py per domain (paths, json_
 | `axt usage` | Claude usage summary (today/week/month/blocks/session) |
 | `axt plan` | Claude plan overview / set |
 | `axt project` | Project context init/add/remove/sync/status |
-| `axt context` | Context source analysis (flags: --detail / --json / --category / --model) |
-| `axt vault` | Vault list / migrate / add (copy) / import (move + leave symlink) / install / link-global / unlink-global |
+| `axt context` | Context source analysis (flags: --detail / --json / --category / --scope / --model) |
+| `axt memory` | Project memory files list / delete (TUI Context Project `d`) |
+| `axt vault` | Vault list / migrate / add (copy) / import (move + leave symlink) / scan (Used count) / unlink-all / install / link-global / unlink-global |
 | `axt update` | Check/apply updates across plugins, marketplaces, git-backed skills/commands/agents, MCP (report-only), and the Claude Code binary |
 
 Full subcommand inventory: see `FEATURES.md`.
 
 ### Platform differences
 
-- Windows: `skill|command|agent link` / `unlink` and `vault import` are disabled (symlinks need elevated privileges); use the `windows-curses` extra for the TUI (`pip install -e .[dev,windows]`).
+- Windows: `skill|command|agent link` / `unlink`, `vault import` and `vault unlink-all` are disabled (symlinks need elevated privileges); use the `windows-curses` extra for the TUI (`pip install -e .[dev,windows]`).
 - All path resolution checks `sys.platform == "win32"` in Section 1.
 
 ## Python configuration

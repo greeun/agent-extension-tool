@@ -37,6 +37,7 @@ from axt.core import (  # noqa: F401
     _active_plugins,
     _date_in_tz,
     _days_ago_in_tz,
+    _safe_read_text,
     _today_in_tz,
     _unified_to_claude,
     HOME,
@@ -61,6 +62,10 @@ from axt.core import (  # noqa: F401
 # runs with no args. Lives in :mod:`axt.tui.loop` after C5.
 from axt.tui.loop import launch_tui, HELP_TEXT  # noqa: F401
 
+# The Vault tab's scan cache (the Used column): `vault scan` / `unlink-all`
+# read and rewrite the same file so CLI and TUI show the same counts.
+from axt.tui.tabs import _load_scan_cache, _save_scan_cache, _usage_index_drop  # noqa: F401
+
 # Update orchestration — check/apply entry points for `axt update`.
 from axt.update import check_all_updates, apply_updates, UpdateStatus, UpdateResult  # noqa: F401
 
@@ -84,6 +89,10 @@ def cli_context(args) -> int:
         avg_turns_per_session=30,
         avg_sessions_per_day=5,
     )
+    # --scope project is the TUI Context tab's Project sub-tab. Totals stay
+    # the whole session's: the filter narrows the rows, not the context.
+    scope = getattr(args, "scope", None)
+    sources = [s for s in result.sources if not scope or s.scope == scope]
     if args.json:
         # Serialize via dataclass walks.
         payload = {
@@ -96,8 +105,9 @@ def cli_context(args) -> int:
                     "name": s.name, "category": s.category, "path": s.path,
                     "chars": s.chars, "estimatedTokens": s.estimated_tokens,
                     "percentage": s.percentage, "actionable": s.actionable, "hint": s.hint,
+                    "scope": s.scope,
                 }
-                for s in result.sources
+                for s in sources
             ],
             "costImpact": {
                 "model": result.cost_impact.model,
@@ -120,7 +130,7 @@ def cli_context(args) -> int:
     print()
 
     groups: dict[str, list[ContextSource]] = {}
-    for s in result.sources:
+    for s in sources:
         if args.category and s.category != args.category:
             continue
         groups.setdefault(s.category, []).append(s)
@@ -747,28 +757,50 @@ def _symlinks_unsupported(what: str) -> bool:
     return True
 
 
+def _refs(value) -> list[str]:
+    """link/unlink take one or more names; direct callers may pass a str."""
+    return [value] if isinstance(value, str) else list(value)
+
+
 def _cli_file_link(kind: str, args) -> int:
     if _symlinks_unsupported(f"{kind.capitalize()} linking"):
         return 1
-    sub = _KIND_SUB[kind]
+    refs = _refs(args.path)
+    if args.name and len(refs) > 1:
+        print(_red("✗ -n/--name renames a single link; pass one name with it."), file=sys.stderr)
+        return 1
     scope = getattr(args, "scope", "global")
+    items = list_file_items(_KIND_SUB[kind], Path.cwd())
+    failed = 0
+    for ref in refs:
+        try:
+            failed += _link_one(kind, ref, args.name, scope, items)
+        except (ItemActionRefused, OSError, ValueError) as exc:
+            print(_red(f'✗ {kind} "{ref}": {exc}'), file=sys.stderr)
+            failed += 1
+    return 1 if failed else 0
+
+
+def _link_one(kind: str, ref: str, alias: Optional[str], scope: str, items: list) -> int:
+    """Link one NAME|PATH; 0 on success, 1 when it was refused or not found."""
+    sub = _KIND_SUB[kind]
     cwd = Path.cwd()
-    rows, path = _match_rows(sub, args.path, list_file_items(sub, cwd))
+    rows, path = _match_rows(sub, ref, items)
     in_scope = [r for r in rows if file_item_in_scope(sub, r, scope)]
     candidates = _distinct_targets(sub, [r for r in rows if not file_item_in_scope(sub, r, scope)])
     if not candidates:
         if in_scope and path is None:
-            print(_yellow(f'⊘ {kind} "{args.path}" is already linked in {scope} scope '
+            print(_yellow(f'⊘ {kind} "{ref}" is already linked in {scope} scope '
                           f'({file_item_disk_path(sub, in_scope[0])})'))
             return 1
         if path is None:
-            print(_red(f'✗ No {kind} named "{args.path}" (see `axt {kind} list`)'), file=sys.stderr)
+            print(_red(f'✗ No {kind} named "{ref}" (see `axt {kind} list`)'), file=sys.stderr)
             return 1
         candidates = [_path_row(sub, path)]
     if len(candidates) > 1:
-        print(_red("✗ " + _ambiguous(kind, args.path, sub, candidates)), file=sys.stderr)
+        print(_red("✗ " + _ambiguous(kind, ref, sub, candidates)), file=sys.stderr)
         return 1
-    name = args.name
+    name = alias
     if name and sub != "skills" and not name.endswith(".md"):
         name += ".md"
     link = link_file_item(sub, candidates[0], scope, cwd, name=name, record_profile=True)
@@ -779,22 +811,35 @@ def _cli_file_link(kind: str, args) -> int:
 def _cli_file_unlink(kind: str, args) -> int:
     if _symlinks_unsupported(f"{kind.capitalize()} unlinking"):
         return 1
-    sub = _KIND_SUB[kind]
     scope = getattr(args, "scope", "global")
+    items = list_file_items(_KIND_SUB[kind], Path.cwd())
+    failed = 0
+    for ref in _refs(args.name):
+        try:
+            failed += _unlink_one(kind, ref, scope, items)
+        except (ItemActionRefused, OSError, ValueError) as exc:
+            print(_red(f'✗ {kind} "{ref}": {exc}'), file=sys.stderr)
+            failed += 1
+    return 1 if failed else 0
+
+
+def _unlink_one(kind: str, ref: str, scope: str, items: list) -> int:
+    """Unlink one name; 0 on success, 1 when nothing is linked under it."""
+    sub = _KIND_SUB[kind]
     cwd = Path.cwd()
-    rows, _ = _match_rows(sub, args.name, list_file_items(sub, cwd))
+    rows, _ = _match_rows(sub, ref, items)
     rows = [r for r in rows if file_item_in_scope(sub, r, scope)]
     if not rows:
         # A dangling link is not listed; reach it by its entry name.
         from types import SimpleNamespace
-        entry = args.name if sub == "skills" or args.name.endswith(".md") else args.name + ".md"
+        entry = ref if sub == "skills" or ref.endswith(".md") else ref + ".md"
         scope_dir = file_scope_dir(sub, scope, cwd)
         direct = safe_child(scope_dir, entry)
         if not direct.is_symlink():
-            print(_red(f'✗ {kind} "{args.name}" is not linked in {scope} scope ({scope_dir})'),
+            print(_red(f'✗ {kind} "{ref}" is not linked in {scope} scope ({scope_dir})'),
                   file=sys.stderr)
             return 1
-        rows = [SimpleNamespace(path=str(direct), source_path=str(direct), name=args.name)]
+        rows = [SimpleNamespace(path=str(direct), source_path=str(direct), name=ref)]
     removed = unlink_file_item(sub, rows[0], scope, cwd)
     print(_green(f"✓ Unlinked {kind} {removed.name} ({scope})"))
     return 0
@@ -1447,18 +1492,167 @@ def _add_usage_filter_args(p: argparse.ArgumentParser) -> None:
     p.add_argument("--csv", action="store_true", help="Output CSV (week)")
 
 
+# vault scan / unlink-all — the TUI Vault tab's f/F (Used column) and U
+
+def _confirm(lines: list[str], yes: bool) -> bool:
+    """Print what is about to change and ask (`-y` skips; EOF means no)."""
+    for line in lines:
+        print(line)
+    if yes:
+        return True
+    try:
+        reply = input("Proceed? [y/N] ").strip().lower()
+    except EOFError:
+        reply = ""
+    if reply in ("y", "yes"):
+        return True
+    print(_dim("Aborted."))
+    return False
+
+
+def _fresh_scan(mode: str) -> dict:
+    """Re-scan every Claude project and persist it as the TUI's scan cache,
+    so the Vault tab's Used column shows the same numbers."""
+    index = scan_project_usage(PATHS.projects, PATHS.vault, mode=mode)
+    _save_scan_cache(index, mode)
+    return index
+
+
+def cli_vault_scan(args) -> int:
+    mode = "full" if args.full else "default"
+    index = _fresh_scan(mode)
+    rows: dict[tuple[str, str], list] = {
+        (i.type, i.name): [] for i in list_vault_items(PATHS.vault)
+    }
+    for entry in index.values():
+        rows[(entry.type, entry.name)] = list(entry.projects)
+    ordered = sorted(rows.items(), key=lambda kv: (-len(kv[1]), kv[0][0], kv[0][1]))
+    if args.json:
+        print(json.dumps([
+            {"type": t, "name": n, "used": len(ps), "projects": [p.path for p in ps]}
+            for (t, n), ps in ordered
+        ], indent=2, ensure_ascii=False))
+        return 0
+    if not ordered:
+        print("Vault is empty and no project uses a vault item.")
+        return 0
+    _print_list_header(f" {'Name'.ljust(30)} {'Type'.ljust(8)} {'Used'.rjust(4)}  Projects", 80)
+    for (t, n), ps in ordered:
+        used = str(len(ps)) if ps else "─"
+        shown = ", ".join(p.name for p in ps[:4]) + (f" … +{len(ps) - 4}" if len(ps) > 4 else "")
+        print(f" {n.ljust(30)} {_cyan(t.ljust(8))} {used.rjust(4)}  {_dim(shown)}")
+        if args.verbose:
+            for p in ps:
+                print(_dim(f"{'':46}{p.path}"))
+    print(f"\nScan ({mode}): {format_scan_summary(index, style='toast')}")
+    return 0
+
+
+def cli_vault_unlink_all(args) -> int:
+    if _symlinks_unsupported("Vault unlinking"):
+        return 1
+    by_key = {(i.type, i.name): i for i in list_vault_items(PATHS.vault)}
+    missing = [n for n in args.names if (args.type, n) not in by_key]
+    for n in missing:
+        print(_red(f'✗ {args.type} "{n}" not found in the vault'), file=sys.stderr)
+    # Keep the TUI's chosen scan mode; skills/commands/agents count the same
+    # in both, but rewriting the cache in another mode would flip its tab.
+    _, mode, _ = _load_scan_cache()
+    index = _fresh_scan(mode)
+    targets = []
+    for n in args.names:
+        item = by_key.get((args.type, n))
+        if item is None:
+            continue
+        projects = get_projects(index, item.type, item.name)
+        if not projects:
+            print(_yellow(f'⊘ {args.type} "{n}" is not used by any project'))
+            continue
+        targets.append((item, projects))
+    if not targets:
+        return 1 if missing else 0
+    total = sum(len(ps) for _, ps in targets)
+    lines = [_bold(f"Unlink {len(targets)} item(s) from {total} project link(s):")]
+    for item, ps in targets:
+        lines.append(f"  {item.type}:{item.name}")
+        lines += [_dim(f"    - {p.path}") for p in ps]
+    if not _confirm(lines, args.yes):
+        return 1
+    errors = 0
+    for item, ps in targets:
+        for p in ps:
+            try:
+                unlink_from_project(Path(p.path), item)
+                _usage_index_drop(index, item.type, item.name, p.path)
+                print(_green(f"✓ Unlinked {item.type}:{item.name} from {p.path}"))
+            except (OSError, ValueError) as exc:
+                errors += 1
+                print(_red(f"✗ {item.type}:{item.name} in {p.path}: {exc}"), file=sys.stderr)
+    _save_scan_cache(index, mode)
+    return 1 if errors or missing else 0
+
+
+# memory — the TUI Context tab's Project sub-tab `d` on memory rows
+
+def _memory_project(args) -> Path:
+    return Path(args.project).expanduser() if getattr(args, "project", None) else Path.cwd()
+
+
+def cli_memory_list(args) -> int:
+    proj = _memory_project(args)
+    files = list_memory_files(HOME, proj)
+    if not files:
+        print(f"No memory files for {proj} ({project_memory_dir(HOME, proj)}).")
+        return 0
+    _print_list_header(f" {'Name'.ljust(40)} {'Tokens'.rjust(7)}  Path", 80)
+    for f in files:
+        text = _safe_read_text(f) or ""
+        print(f" {f.stem.ljust(40)} {format_tokens(estimate_tokens(text)).rjust(7)}  {_dim(str(f))}")
+    _print_count_footer(len(files), "memory file")
+    return 0
+
+
+def cli_memory_delete(args) -> int:
+    proj = _memory_project(args)
+    files = {f.stem: f for f in list_memory_files(HOME, proj)}
+    chosen: list[Path] = []
+    missing = 0
+    for n in args.names:
+        f = files.get(n[:-3] if n.endswith(".md") else n)
+        if f is None:
+            print(_red(f'✗ No memory file "{n}" for {proj} (see `axt memory list`)'), file=sys.stderr)
+            missing += 1
+        elif f not in chosen:
+            chosen.append(f)
+    if not chosen:
+        return 1
+    lines = [_bold(f"Delete {len(chosen)} memory file(s) (and their MEMORY.md lines):")]
+    lines += [f"  - {f}" for f in chosen]
+    if not _confirm(lines, args.yes):
+        return 1
+    errors = 0
+    for f in chosen:
+        try:
+            delete_memory_file(f)
+            print(_green(f"✓ Deleted {f.name}"))
+        except (OSError, ValueError) as exc:
+            errors += 1
+            print(_red(f"✗ {f.name}: {exc}"), file=sys.stderr)
+    return 1 if errors or missing else 0
+
+
 def _add_file_link_parsers(sp, kind: str, link_fn, unlink_fn) -> None:
     """`link` / `unlink` for skill, command and agent (POSIX only: symlinks)."""
     if not is_symlink_supported():
         return
     p = sp.add_parser("link", help=f"Link a {kind} (any listed location, or a path) into a scope")
-    p.add_argument("path", metavar="NAME|PATH")
-    p.add_argument("-n", "--name", help="Entry name in the scope directory (default: the source's)")
+    p.add_argument("path", nargs="+", metavar="NAME|PATH")
+    p.add_argument("-n", "--name", help="Entry name in the scope directory (default: the source's; one NAME|PATH only)")
     p.add_argument("--scope", choices=("global", "project"), default="global",
                    help=f"global → ~/.claude/{kind}s, project → ./.claude/{kind}s (default: global)")
     p.set_defaults(func=link_fn)
     p = sp.add_parser("unlink", help=f"Remove a {kind}'s symlink from a scope (real files are never deleted)")
-    p.add_argument("name")
+    p.add_argument("name", nargs="+", metavar="NAME")
     p.add_argument("--scope", choices=("global", "project"), default="global",
                    help="Scope to unlink from (default: global)")
     p.set_defaults(func=unlink_fn)
@@ -1483,6 +1677,8 @@ def build_parser() -> argparse.ArgumentParser:
     sp_ctx.add_argument("--detail", action="store_true", help="Show individual items within categories")
     sp_ctx.add_argument("--json", action="store_true", help="Output as JSON")
     sp_ctx.add_argument("--category", help="Filter by category")
+    sp_ctx.add_argument("--scope", choices=("project", "global"), default=None,
+                        help="Only sources the current project adds (project) or the every-session baseline (global)")
     sp_ctx.add_argument("--model", default=None, help="Model override (default: auto-detect current model)")
     sp_ctx.set_defaults(func=cli_context)
 
@@ -1571,6 +1767,17 @@ def build_parser() -> argparse.ArgumentParser:
     _add_usage_filter_args(sp_usg)
     sp_usg.set_defaults(func=cli_usage_today, active=False, session_id=None)
 
+    # memory
+    sp_mem = sub.add_parser("memory", help="List / delete a project's Claude memory files").add_subparsers(dest="action", required=True)
+    p = sp_mem.add_parser("list", help="List the project's memory files")
+    p.add_argument("--project", help="Project directory (default: current directory)")
+    p.set_defaults(func=cli_memory_list)
+    p = sp_mem.add_parser("delete", help="Delete memory files and their MEMORY.md index lines")
+    p.add_argument("names", nargs="+", metavar="NAME")
+    p.add_argument("--project", help="Project directory (default: current directory)")
+    p.add_argument("-y", "--yes", action="store_true", help="Skip confirmation prompt")
+    p.set_defaults(func=cli_memory_delete)
+
     # vault
     sp_vlt = sub.add_parser("vault", help="Manage extension vault").add_subparsers(dest="action", required=True)
     p = sp_vlt.add_parser("list", help="List all vault extensions"); p.set_defaults(func=cli_vault_list)
@@ -1582,6 +1789,16 @@ def build_parser() -> argparse.ArgumentParser:
         p.add_argument("--from", dest="from_", choices=("global", "project"),
                        help="Only consider the item in this scope (when the name is found in both)")
         p.set_defaults(func=cli_vault_import)
+    p = sp_vlt.add_parser("scan", help="Count which projects use each vault item (refreshes the TUI's Used column)")
+    p.add_argument("--full", action="store_true", help="Also count plugins enabled in project settings")
+    p.add_argument("-v", "--verbose", action="store_true", help="List every project path")
+    p.add_argument("--json", action="store_true", help="Output as JSON")
+    p.set_defaults(func=cli_vault_scan)
+    if is_symlink_supported():
+        p = sp_vlt.add_parser("unlink-all", help="Unlink vault items from every project that uses them (scans first)")
+        p.add_argument("type", choices=("skill", "command", "agent")); p.add_argument("names", nargs="+", metavar="NAME")
+        p.add_argument("-y", "--yes", action="store_true", help="Skip confirmation prompt")
+        p.set_defaults(func=cli_vault_unlink_all)
     p = sp_vlt.add_parser("install", help="Install extension from marketplace directly to vault"); p.add_argument("marketplace"); p.add_argument("name"); p.add_argument("-t", "--type", choices=["skill", "command", "agent"], default="skill"); p.set_defaults(func=cli_vault_install)
     p = sp_vlt.add_parser("link-global", help="Symlink vault extension to global ~/.claude/"); p.add_argument("type"); p.add_argument("name"); p.add_argument("--mirror-agents", action="store_true", help="Also symlink a skill into ~/.agents/skills for cross-agent tools"); p.add_argument("--force-agents", action="store_true", help="Override the .skill-lock.json guard when mirroring to ~/.agents/skills"); p.set_defaults(func=cli_vault_link_global)
     p = sp_vlt.add_parser("unlink-global", help="Remove symlink from global ~/.claude/"); p.add_argument("type"); p.add_argument("name"); p.add_argument("--mirror-agents", action="store_true", help="Also remove the matching ~/.agents/skills symlink"); p.set_defaults(func=cli_vault_unlink_global)
