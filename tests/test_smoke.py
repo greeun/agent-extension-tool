@@ -110,7 +110,7 @@ def test_declared_entry_point_resolves():
 # ─── 3. Parser tree (SC-SMOKE-003) ───────────────────────────────────────────
 
 
-def test_parser_registers_all_twelve_command_groups():
+def test_parser_registers_all_command_groups():
     """Every command group must be wired into the parser. A subparser lost in
     a refactor makes `axt <group>` an "invalid choice" for users while the
     handler code still sits in the module, looking healthy.
@@ -120,7 +120,7 @@ def test_parser_registers_all_twelve_command_groups():
     # TC-SMOKE-010
     assert set(_subparser_choices(axt.build_parser())) == {
         "tui", "context", "market", "mcp", "hook", "plan",
-        "plugin", "project", "skill", "usage", "vault", "update",
+        "plugin", "project", "skill", "command", "agent", "usage", "vault", "update",
     }
 
 
@@ -135,7 +135,9 @@ def test_leaf_subcommand_count_matches_features_inventory():
     assert documented, "FEATURES.md no longer states a subcommand count"
     expected = int(documented.group(1))
     if not axt.is_symlink_supported():
-        expected -= 2  # `skill link` / `skill unlink` are not registered
+        # link / unlink for skill, command and agent, plus `vault import`
+        # need symlinks and are not registered
+        expected -= 7
     leaves = _leaf_subcommands(axt.build_parser())
     assert len(leaves) == expected, sorted(leaves)
 

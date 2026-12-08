@@ -5,7 +5,7 @@
 > **v1.0.0: Claude-only.** 이전 multi-platform (v0.2.x) 지원은 제거되었다. 사용량 / 비용 / 플랜 / 컨텍스트 분석은 모두 Claude 한정.
 
 집계 결과:
-- **CLI 명령**: 12개 그룹 × 총 41개 서브명령 (`tui` 포함)
+- **CLI 명령**: 14개 그룹 × 총 48개 서브명령 (`tui` 포함)
 - **TUI 탭**: 3개 메인(Extensions / Context / Usage) + Extensions 8개 서브탭 + Context 2개 서브탭
 - **Usage 플랫폼**: Claude 단일 → `UnifiedUsageEntry` 어댑터 → 모델별 pricing
 
@@ -75,8 +75,15 @@ TUI 대시보드 실행. 최초 실행(마커 `~/.config/axt/onboarded` 부재) 
 | 서브명령 | 인자 | 설명 |
 |---|---|---|
 | `list` | — | 독립형 스킬 표 |
-| `link <path>` | 경로 + `-n/--name` | 디렉터리 symlink (Windows 미지원) |
-| `unlink <name>` | 이름 | symlink 제거 |
+| `link <name\|path>` | 이름 또는 경로 + `-n/--name` + `--scope {global,project}` (기본 global) | TUI Skills `g`/`p`와 같다. 목록에 있는 모든 위치(user·project·`.agents`·plugin·vault)의 항목을 이름으로 찾아 해석된 실체를 `~/.claude/skills` 또는 `./.claude/skills`에 symlink. 목록에 없는 경로도 받는다. 같은 이름이 서로 다른 실체로 여럿이면 후보를 출력하고 경로 지정을 요구. 이미 그 범위에 있으면 거부. project 범위에 vault 항목을 연결하면 `.axt-profile.json`에 기록해 `project sync`가 유지 (Windows 미지원) |
+| `unlink <name>` | 이름 + `--scope {global,project}` | 그 범위의 symlink만 제거(실제 디렉터리는 거부). 대상이 사라진 링크도 이름으로 제거. project 범위는 프로필 항목도 제거 |
+
+### 1.8a `axt command` / `axt agent` (각 3)
+| 서브명령 | 인자 | 설명 |
+|---|---|---|
+| `list` | — | TUI Commands/Agents 서브탭과 같은 목록(user·project·plugin·링크 안 된 vault 항목) + Vault/Proj/Glob 표시 |
+| `link <name\|path>` | 이름(`.md` 생략 가능) 또는 `.md` 경로 + `-n/--name` + `--scope {global,project}` | `skill link`와 같은 규칙으로 `~/.claude/{commands,agents}/` 또는 `./.claude/...`에 `.md` symlink |
+| `unlink <name>` | 이름 + `--scope {global,project}` | `skill unlink`와 같은 규칙 |
 
 ### 1.8b `axt update` (1)
 플러그인/마켓플레이스/git-backed 스킬·명령·에이전트/MCP(리포트)/Claude Code 바이너리 업데이트 확인 및 적용.
@@ -97,12 +104,13 @@ TUI 대시보드 실행. 최초 실행(마커 `~/.config/axt/onboarded` 부재) 
 | `blocks` | 5h 빌링 블록 (옵션 `--active`) |
 | `session <id>` | 세션 prefix 매칭 상세 |
 
-### 1.10 `axt vault` (6)
+### 1.10 `axt vault` (7)
 | 서브명령 | 인자 | 설명 |
 |---|---|---|
 | `list` | — | vault의 모든 확장 표. 저장소 단위 clone(루트에 SKILL.md가 없는 `<repo>/skills/<name>/SKILL.md`)은 하위 스킬을 각자 이름으로 표시 — 이름이 겹치면 최상위 스킬 우선 |
 | `migrate` | — | `~/.claude/skills,commands,agents` → vault 이동 — 대상 없는(broken) 심볼릭 링크는 이동하지 않고 리포트만 함(삭제 안 함) |
 | `add <path>` | 경로 + `-t/--type` | vault 추가 (파일/디렉터리 복사) |
+| `import <type> <name\|path>...` | skill/command/agent + 이름들 + `--from {global,project}` | TUI `i`와 같다. 원본을 vault로 옮기고 원위치에 symlink를 남긴다(`add`는 복사). 원본이 이미 symlink(예: `skill link <path>`로 연결한 저장소)이면 옮기지 않고 vault 항목을 같은 실체를 가리키는 링크로 등록한다. plugin 소속·`.skill-lock.json` 설치기 소유 항목은 거부, 이미 vault면 건너뜀. project 원본은 `.axt-profile.json`에 기록(`.agents/skills` 원본은 `agentsMirror`). 이름별로 결과를 출력하고 하나라도 실패하면 종료 코드 1 (Windows 미지원) |
 | `install <marketplace> <name>` | 마켓 + 이름 + `-t/--type` (기본 `skill`) | 마켓→vault 직접 설치 |
 | `link-global <type> <name>` | 타입 + 이름 + `--mirror-agents` `--force-agents` | `~/.claude/{type}s/`에 symlink. `--mirror-agents`(skill 한정)로 `~/.agents/skills/`에도 vault를 직접 가리키는 symlink 병행 생성 — `.skill-lock.json`(서드파티 설치기 소유 표시)이 같은 이름을 소유하면 기본 거부, `--force-agents`로 강제. lock에 없는 이름은 미러 가능 |
 | `unlink-global <type> <name>` | 타입 + 이름 + `--mirror-agents` | symlink 제거. `--mirror-agents`로 `~/.agents/skills/`의 대응 symlink도 제거 (이 vault 항목을 가리킬 때만) |
@@ -254,6 +262,7 @@ Plan 라벨 + "API-rate estimates" 캡션(구독 청구액이 아님을 명시) 
 - `link_to_agents`, `unlink_from_agents`, `skill_lock_names`, `skill_lock_owns` — skill을 `~/.agents/skills/`에도 미러(vault 원본을 직접 가리킴). `.skill-lock.json`(서드파티 설치기 소유 표시)의 `skills`에 같은 이름이 있거나 lock을 읽을 수 없으면 기본 거부, `force=True`로 우회
 - `link_to_project_agents`, `unlink_from_project_agents`, `project_agents_dir` — 같은 미러를 `<project>/.agents/skills/`에 생성/제거하고 `.axt-profile.json`의 `agentsMirror`에 기록/삭제. `sync_project`가 이 선언을 기준으로 프로젝트 `.agents/skills/`를 조정. 프로젝트 `.agents`가 `~/.agents`와 같으면(HOME) 전역 미러와 충돌하므로 거부/건너뜀
 - `import_to_vault`, `migrate_to_vault`
+- `list_file_items`, `link_file_item`, `unlink_file_item`, `import_file_item`, `file_scope_dir`, `file_item_in_scope`, `file_item_in_vault` — Skills/Commands/Agents 행 단위 동작. TUI `p`/`g`/`i`와 CLI `skill|command|agent link/unlink`, `vault import`가 함께 사용. 거부는 `ItemActionRefused`(이미 vault면 하위 클래스 `ItemAlreadyInVault`)
 - **Windows 미지원**: symlink 생성 fail-safe 메시지
 
 ### 3.5 marketplace (Section 5)

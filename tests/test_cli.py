@@ -1447,7 +1447,7 @@ def test_help_lists_all_twelve_command_groups(monkeypatch):
     code, out, _ = _run_expect_exit(["--help"])
     assert code == 0
     for cmd in ("tui", "context", "market", "mcp", "hook", "plan",
-                "plugin", "project", "skill", "usage", "vault", "update"):
+                "plugin", "project", "skill", "command", "agent", "usage", "vault", "update"):
         assert cmd in out, cmd
 
 

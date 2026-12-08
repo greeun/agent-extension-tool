@@ -60,7 +60,7 @@ axt/                    → Package
 pyproject.toml          → Package metadata; entry = axt:main
 README.md               → User-facing install/usage doc
 DESIGN.md               → Rationale for the cst-style rewrite + Phase-C package split
-FEATURES.md             → Feature inventory (41 subcommands, 3 main TUI tabs: Extensions/Context/Usage)
+FEATURES.md             → Feature inventory (48 subcommands, 3 main TUI tabs: Extensions/Context/Usage)
 SKILL.md                → Claude Skill manifest exposing axt to Claude Code
 tests/                  → pytest suite, one test_*.py per domain (paths, json_io,
                           settings, vault, marketplace, plugin, skill, mcp,
@@ -87,21 +87,22 @@ tests/                  → pytest suite, one test_*.py per domain (paths, json_
 | `axt` (no args) / `axt tui` | Launch TUI dashboard |
 | `axt market` | Marketplace add / remove / list / sync |
 | `axt plugin` | Plugin list / enable / disable / info / remove / search |
-| `axt skill` | Skill list / link / unlink |
+| `axt skill` | Skill list / link / unlink (`--scope global\|project`) |
+| `axt command` / `axt agent` | Command / agent list / link / unlink (`--scope global\|project`) |
 | `axt mcp` | MCP server list / info / enable / disable (per project; `--global` parks a user-scope server) |
 | `axt hook` | Hook list / enable / disable |
 | `axt usage` | Claude usage summary (today/week/month/blocks/session) |
 | `axt plan` | Claude plan overview / set |
 | `axt project` | Project context init/add/remove/sync/status |
 | `axt context` | Context source analysis (flags: --detail / --json / --category / --model) |
-| `axt vault` | Vault list / migrate / add / install / link-global / unlink-global |
+| `axt vault` | Vault list / migrate / add (copy) / import (move + leave symlink) / install / link-global / unlink-global |
 | `axt update` | Check/apply updates across plugins, marketplaces, git-backed skills/commands/agents, MCP (report-only), and the Claude Code binary |
 
 Full subcommand inventory: see `FEATURES.md`.
 
 ### Platform differences
 
-- Windows: `skill link` / `unlink` commands are disabled (symlinks need elevated privileges); use the `windows-curses` extra for the TUI (`pip install -e .[dev,windows]`).
+- Windows: `skill|command|agent link` / `unlink` and `vault import` are disabled (symlinks need elevated privileges); use the `windows-curses` extra for the TUI (`pip install -e .[dev,windows]`).
 - All path resolution checks `sys.platform == "win32"` in Section 1.
 
 ## Python configuration

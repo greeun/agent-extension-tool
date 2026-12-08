@@ -4163,30 +4163,14 @@ def _item_label(item: Any) -> str:
 def _file_scope_dir(sub: str, scope: str) -> Path:
     """Directory holding scope links for a file-backed sub-tab
     (skills/commands/agents): global → ~/.claude/<sub>, project → .claude/<sub>."""
-    if sub == "skills":
-        return Path(PATHS.skills) if scope == "global" else Path.cwd() / ".claude" / "skills"
-    return (Path(PATHS.claude_dir) / sub) if scope == "global" else Path.cwd() / ".claude" / sub
+    return file_scope_dir(sub, scope, Path.cwd())
 
 
-def _item_disk_path(sub: str, item: Any) -> str:
-    return item.path if sub == "skills" else item.source_path
-
-
-def _item_base_name(sub: str, item: Any) -> str:
-    """Scope-independent identity: dir name for skills, stem for .md files.
-    (Display names of plugin-sourced items carry a `plugin:` prefix, so the
-    on-disk name is the cross-scope match key.)"""
-    p = Path(_item_disk_path(sub, item))
-    return p.name if sub == "skills" else p.stem
-
-
-def _in_scope_dir(sub: str, item: Any, scope: str) -> bool:
-    """True when the row is an entry Claude loads in `scope`. `.agents` rows
-    share the "user"/"project" source but Claude never reads that tree, so
-    they must not count as active nor be what `g`/`p` unlinks."""
-    if item.source != ("user" if scope == "global" else "project"):
-        return False
-    return ".agents" not in Path(_item_disk_path(sub, item)).parts
+# The row helpers live in core (shared with the CLI link/unlink/import
+# subcommands); these names stay as the TUI's local spelling.
+_item_disk_path = file_item_disk_path
+_item_base_name = file_item_base_name
+_in_scope_dir = file_item_in_scope
 
 
 def _scope_link_names(state: TuiState, sub: str, scope: str) -> set[str]:
@@ -4264,14 +4248,7 @@ def _vault_cell(sub: str, item: Any) -> str:
     `~/.axt/vault/<sub>` may itself be a symlink to external storage, in
     which case fully-resolved item paths never contain the vault root but do
     land inside the subdir's target."""
-    if sub not in ("skills", "commands", "agents"):
-        return "─"
-    try:
-        p = Path(_item_disk_path(sub, item)).resolve()
-        vault_sub = (Path(PATHS.vault) / sub).resolve()
-    except OSError:
-        return "─"
-    return "✓" if p.is_relative_to(vault_sub) else "─"
+    return "✓" if file_item_in_vault(sub, item) else "─"
 
 
 def _link_cell(sub: str, item: Any) -> str:
@@ -4397,24 +4374,20 @@ def _toggle_file_item_scope(state: TuiState, sub: str, item: Any, scope: str) ->
         None,
     )
     if existing is not None:
-        p = Path(_item_disk_path(sub, existing))
-        if not p.is_symlink():
-            return False, f"{base} is not a symlink in {scope} scope (cannot unlink)"
         try:
-            p.unlink()
+            unlink_file_item(sub, existing, scope)
+        except ItemActionRefused as exc:
+            return False, str(exc)
         except OSError as exc:
             return False, f"Unlink failed: {exc}"
         return True, f"Unlinked {base} ({scope})"
-    disk = Path(_item_disk_path(sub, item))
     try:
-        # Link the resolved target (no symlink chains), but keep the row's
+        # Links the resolved target (no symlink chains) under the row's
         # on-disk entry name — resolving may change the basename.
-        target = disk.resolve()
-    except OSError:
-        target = disk
-    try:
-        link_skill(_file_scope_dir(sub, scope), target, name=disk.name)
-    except OSError as exc:
+        link_file_item(sub, item, scope, Path.cwd())
+    except ItemActionRefused as exc:
+        return False, str(exc)
+    except (OSError, ValueError) as exc:
         return False, f"Link failed: {exc}"
     return True, f"Linked {base} ({scope})"
 
@@ -4523,43 +4496,19 @@ def _act_skill_unlink(state: TuiState, stdscr: Any, sub: str, key: int) -> Optio
     return "Cancelled"
 
 
-# sub-tab key → vault item type, derived from the canonical pairs in core.
-_SUB_ITEM_TYPE: dict[str, str] = dict(LINKABLE_TYPES)
 
 
 def _import_one(state: TuiState, sub: str, item: Any) -> tuple[bool, str]:
     """Move one item into vault storage, leaving a symlink behind.
     Returns (imported, message). Caches are NOT refreshed here — the caller
     does that once, so a bulk run pays for one refresh instead of N."""
-    if item.source == "plugin":
-        return False, "Plugin-bundled items stay with their plugin (not importable)"
-    if getattr(item, "owner", "") == "installer":
-        return False, (f"{SKILL_LOCK_NAME} manages {item.name} — update it with its "
-                       "installer; use g/p to expose it to Claude")
-    if _vault_cell(sub, item) == "✓":
-        return False, "Already in vault"
-    disk = Path(_item_disk_path(sub, item))
-    vitem = VaultItem(name=disk.name, type=_SUB_ITEM_TYPE[sub], path=str(disk), description="")
     try:
-        import_to_vault(PATHS.claude_dir, PATHS.vault, vitem)
-    except (OSError, ValueError, FileExistsError) as exc:
+        name = import_file_item(sub, item, Path.cwd())
+    except ItemActionRefused as exc:
+        return False, str(exc)
+    except (OSError, ValueError) as exc:
         return False, f"Import failed: {exc}"
-    if item.source == "project":
-        # import_to_vault left a symlink at the project path; record it in
-        # .axt-profile.json so sync_project won't unlink it as an orphan.
-        # `.claude/<sub>/` sources go under their type key; a skill that lived
-        # in the project `.agents/skills/` goes under `agentsMirror`, which is
-        # the set sync_project reconciles that tree against.
-        cwd = Path.cwd()
-        key = None
-        if (cwd / ".claude") in disk.parents:
-            key = sub
-        elif sub == "skills" and project_agents_dir(cwd) in disk.parents:
-            key = "agents_mirror"
-        if key:
-            profile = read_profile(cwd) or empty_profile()
-            write_profile(cwd, profile.with_added(key, disk.name))
-    return True, f"Imported {disk.name!r} to vault"
+    return True, f"Imported {name!r} to vault"
 
 
 def _settle_after_import(state: TuiState, sub: str) -> None:
