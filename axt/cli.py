@@ -676,22 +676,231 @@ def cli_skill_list(args) -> int:
     return 0
 
 
-def cli_skill_link(args) -> int:
-    if not is_symlink_supported():
-        print(_red("Skill linking is not supported on this platform."))
+# skill / command / agent — link, unlink, list, vault import
+#
+# These act on the same rows the TUI Skills / Commands / Agents sub-tabs list
+# (core.list_file_items), through the same core helpers behind the TUI's
+# p/g (link_file_item / unlink_file_item) and i (import_file_item) keys.
+
+_KIND_SUB = {"skill": "skills", "command": "commands", "agent": "agents"}
+
+
+def _existing_path(ref: str) -> Optional[Path]:
+    """`ref` as a filesystem path when it is spelled like one and exists."""
+    if not (os.sep in ref or ref in (".", "..") or ref.startswith("~")):
+        return None
+    p = Path(ref).expanduser()
+    return p if (p.exists() or p.is_symlink()) else None
+
+
+def _resolved(path: str) -> Path:
+    try:
+        return Path(path).resolve()
+    except OSError:
+        return Path(path)
+
+
+def _match_rows(sub: str, ref: str, items: list) -> tuple[list, Optional[Path]]:
+    """Rows `ref` names: by path when it is one, else by on-disk base name
+    (`.md` optional for commands/agents) or display name (`plugin:name`)."""
+    path = _existing_path(ref)
+    if path is not None:
+        rp = _resolved(str(path))
+        return [i for i in items if _resolved(file_item_disk_path(sub, i)) == rp], path
+    key = ref[:-3] if sub != "skills" and ref.endswith(".md") else ref
+    return [i for i in items
+            if file_item_base_name(sub, i) == key or getattr(i, "name", None) == ref], None
+
+
+def _distinct_targets(sub: str, rows: list) -> list:
+    """One row per distinct resolved content (a link and its target collapse)."""
+    seen: dict[Path, object] = {}
+    for r in rows:
+        seen.setdefault(_resolved(file_item_disk_path(sub, r)), r)
+    return list(seen.values())
+
+
+def _ambiguous(kind: str, ref: str, sub: str, rows: list) -> str:
+    lines = [f'"{ref}" matches {len(rows)} different {kind}s — pass a path instead:']
+    lines += [f"  {r.source.ljust(8)} {file_item_disk_path(sub, r)}" for r in rows]
+    return "\n".join(lines)
+
+
+def _path_row(sub: str, path: Path):
+    """A stand-in row for a path no listing knows (e.g. a skill checked out
+    somewhere else), so `link` still accepts an arbitrary path."""
+    from types import SimpleNamespace
+    if sub == "skills" and not path.is_dir():
+        raise ValueError(f"Not a skill directory: {path}")
+    if sub != "skills" and not (path.is_file() and path.suffix == ".md"):
+        raise ValueError(f"Not a .md file: {path}")
+    return SimpleNamespace(name=path.name if sub == "skills" else path.stem,
+                           path=str(path), source_path=str(path), source="path")
+
+
+def _symlinks_unsupported(what: str) -> bool:
+    """The link/unlink/import subcommands are only built where symlinks work;
+    handlers still refuse on their own when called directly."""
+    if is_symlink_supported():
+        return False
+    print(_red(f"{what} is not supported on this platform (needs symlinks)."))
+    return True
+
+
+def _cli_file_link(kind: str, args) -> int:
+    if _symlinks_unsupported(f"{kind.capitalize()} linking"):
         return 1
-    link_skill(PATHS.skills, args.path, args.name)
-    print(_green("✓ Skill linked."))
+    sub = _KIND_SUB[kind]
+    scope = getattr(args, "scope", "global")
+    cwd = Path.cwd()
+    rows, path = _match_rows(sub, args.path, list_file_items(sub, cwd))
+    in_scope = [r for r in rows if file_item_in_scope(sub, r, scope)]
+    candidates = _distinct_targets(sub, [r for r in rows if not file_item_in_scope(sub, r, scope)])
+    if not candidates:
+        if in_scope and path is None:
+            print(_yellow(f'⊘ {kind} "{args.path}" is already linked in {scope} scope '
+                          f'({file_item_disk_path(sub, in_scope[0])})'))
+            return 1
+        if path is None:
+            print(_red(f'✗ No {kind} named "{args.path}" (see `axt {kind} list`)'), file=sys.stderr)
+            return 1
+        candidates = [_path_row(sub, path)]
+    if len(candidates) > 1:
+        print(_red("✗ " + _ambiguous(kind, args.path, sub, candidates)), file=sys.stderr)
+        return 1
+    name = args.name
+    if name and sub != "skills" and not name.endswith(".md"):
+        name += ".md"
+    link = link_file_item(sub, candidates[0], scope, cwd, name=name, record_profile=True)
+    print(_green(f"✓ Linked {kind} {link.name} ({scope}) → {_resolved(str(link))}"))
     return 0
+
+
+def _cli_file_unlink(kind: str, args) -> int:
+    if _symlinks_unsupported(f"{kind.capitalize()} unlinking"):
+        return 1
+    sub = _KIND_SUB[kind]
+    scope = getattr(args, "scope", "global")
+    cwd = Path.cwd()
+    rows, _ = _match_rows(sub, args.name, list_file_items(sub, cwd))
+    rows = [r for r in rows if file_item_in_scope(sub, r, scope)]
+    if not rows:
+        # A dangling link is not listed; reach it by its entry name.
+        from types import SimpleNamespace
+        entry = args.name if sub == "skills" or args.name.endswith(".md") else args.name + ".md"
+        scope_dir = file_scope_dir(sub, scope, cwd)
+        direct = safe_child(scope_dir, entry)
+        if not direct.is_symlink():
+            print(_red(f'✗ {kind} "{args.name}" is not linked in {scope} scope ({scope_dir})'),
+                  file=sys.stderr)
+            return 1
+        rows = [SimpleNamespace(path=str(direct), source_path=str(direct), name=args.name)]
+    removed = unlink_file_item(sub, rows[0], scope, cwd)
+    print(_green(f"✓ Unlinked {kind} {removed.name} ({scope})"))
+    return 0
+
+
+def _cli_file_list(kind: str, args) -> int:
+    sub = _KIND_SUB[kind]
+    items = list_file_items(sub, Path.cwd())
+    if not items:
+        print(f"No {kind}s found.")
+        return 0
+    proj = {file_item_base_name(sub, i) for i in items if file_item_in_scope(sub, i, "project")}
+    glob = {file_item_base_name(sub, i) for i in items if file_item_in_scope(sub, i, "global")}
+    # Vault ✓ = content lives in the vault; Proj / Glob ● = linked in that scope.
+    _print_list_header(f" {'Name'.ljust(30)} {'Source'.ljust(8)} {'Vault'.ljust(5)} {'Proj'.ljust(4)} {'Glob'.ljust(4)} {'Type'.ljust(8)} Path", 106)
+    for i in items:
+        base = file_item_base_name(sub, i)
+        vault = "✓" if file_item_in_vault(sub, i) else "─"
+        is_link = getattr(i, "is_symlink", False)
+        type_str = _cyan("symlink".ljust(8)) if is_link else _dim("file".ljust(8))
+        path_str = f"→ {i.target}" if is_link and i.target else file_item_disk_path(sub, i)
+        print(f" {i.name.ljust(30)} {i.source.ljust(8)} {vault.ljust(5)} "
+              f"{('●' if base in proj else '○').ljust(4)} {('●' if base in glob else '○').ljust(4)} "
+              f"{type_str} {path_str}")
+    _print_count_footer(len(items), kind)
+    return 0
+
+
+def cli_skill_link(args) -> int:
+    return _cli_file_link("skill", args)
 
 
 def cli_skill_unlink(args) -> int:
-    if not is_symlink_supported():
-        print(_red("Skill unlinking is not supported on this platform."))
+    return _cli_file_unlink("skill", args)
+
+
+def cli_command_list(args) -> int:
+    return _cli_file_list("command", args)
+
+
+def cli_command_link(args) -> int:
+    return _cli_file_link("command", args)
+
+
+def cli_command_unlink(args) -> int:
+    return _cli_file_unlink("command", args)
+
+
+def cli_agent_list(args) -> int:
+    return _cli_file_list("agent", args)
+
+
+def cli_agent_link(args) -> int:
+    return _cli_file_link("agent", args)
+
+
+def cli_agent_unlink(args) -> int:
+    return _cli_file_unlink("agent", args)
+
+
+def cli_vault_import(args) -> int:
+    """Move skills/commands/agents into the vault, leaving a symlink where each
+    was (the TUI's `i`). Unlike `vault add`, which copies, the original place
+    keeps working through the link and the vault holds the only copy."""
+    if _symlinks_unsupported("Vault import"):
         return 1
-    unlink_skill(PATHS.skills, args.name)
-    print(_green(f'✓ Skill "{args.name}" unlinked.'))
-    return 0
+    kind = args.type
+    sub = _KIND_SUB[kind]
+    cwd = Path.cwd()
+    items = list_file_items(sub, cwd)
+    failed = 0
+    for ref in args.names:
+        rows, _ = _match_rows(sub, ref, items)
+        if args.from_:
+            src = "user" if args.from_ == "global" else "project"
+            rows = [r for r in rows if r.source == src]
+        if not rows:
+            where = f" in {args.from_} scope" if args.from_ else ""
+            print(_red(f'✗ No {kind} named "{ref}"{where}'), file=sys.stderr)
+            failed += 1
+            continue
+        # Rows already resolving into the vault are the result, not a source;
+        # plugin rows only matter when nothing else matches (to say why not).
+        importable = [r for r in rows if not file_item_in_vault(sub, r)]
+        if not importable:
+            print(_yellow(f'⊘ {kind} "{ref}": Already in vault'))
+            continue
+        preferred = [r for r in importable if r.source != "plugin"] or importable
+        candidates = _distinct_targets(sub, preferred)
+        if len(candidates) > 1:
+            print(_red("✗ " + _ambiguous(kind, ref, sub, candidates)), file=sys.stderr)
+            failed += 1
+            continue
+        try:
+            name = import_file_item(sub, candidates[0], cwd)
+        except ItemActionRefused as exc:
+            print(_yellow(f'⊘ {kind} "{ref}": {exc}'))
+            failed += 1
+            continue
+        except (OSError, ValueError) as exc:
+            print(_red(f'✗ {kind} "{ref}": import failed: {exc}'), file=sys.stderr)
+            failed += 1
+            continue
+        print(_green(f"✓ Imported {kind} {name} into vault "
+                     f"(symlink left at {file_item_disk_path(sub, candidates[0])})"))
+    return 1 if failed else 0
 
 
 # usage
@@ -1228,6 +1437,23 @@ def _add_usage_filter_args(p: argparse.ArgumentParser) -> None:
     p.add_argument("--csv", action="store_true", help="Output CSV (week)")
 
 
+def _add_file_link_parsers(sp, kind: str, link_fn, unlink_fn) -> None:
+    """`link` / `unlink` for skill, command and agent (POSIX only: symlinks)."""
+    if not is_symlink_supported():
+        return
+    p = sp.add_parser("link", help=f"Link a {kind} (any listed location, or a path) into a scope")
+    p.add_argument("path", metavar="NAME|PATH")
+    p.add_argument("-n", "--name", help="Entry name in the scope directory (default: the source's)")
+    p.add_argument("--scope", choices=("global", "project"), default="global",
+                   help=f"global → ~/.claude/{kind}s, project → ./.claude/{kind}s (default: global)")
+    p.set_defaults(func=link_fn)
+    p = sp.add_parser("unlink", help=f"Remove a {kind}'s symlink from a scope (real files are never deleted)")
+    p.add_argument("name")
+    p.add_argument("--scope", choices=("global", "project"), default="global",
+                   help="Scope to unlink from (default: global)")
+    p.set_defaults(func=unlink_fn)
+
+
 def build_parser() -> argparse.ArgumentParser:
     """Construct the full argparse tree mirroring src/cli/* commander structure."""
     parser = argparse.ArgumentParser(prog="axt", description="Agent eXtension Tool")
@@ -1310,9 +1536,15 @@ def build_parser() -> argparse.ArgumentParser:
     # skill
     sp_skl = sub.add_parser("skill", help="Manage standalone skills").add_subparsers(dest="action", required=True)
     p = sp_skl.add_parser("list", help="List skills from every location (user/project/plugin/vault)"); p.set_defaults(func=cli_skill_list)
-    if is_symlink_supported():
-        p = sp_skl.add_parser("link", help="Link a skill directory"); p.add_argument("path"); p.add_argument("-n", "--name"); p.set_defaults(func=cli_skill_link)
-        p = sp_skl.add_parser("unlink", help="Unlink a skill"); p.add_argument("name"); p.set_defaults(func=cli_skill_unlink)
+    _add_file_link_parsers(sp_skl, "skill", cli_skill_link, cli_skill_unlink)
+
+    # command / agent
+    sp_cmd = sub.add_parser("command", help="Manage slash commands").add_subparsers(dest="action", required=True)
+    p = sp_cmd.add_parser("list", help="List commands from every location (user/project/plugin/vault)"); p.set_defaults(func=cli_command_list)
+    _add_file_link_parsers(sp_cmd, "command", cli_command_link, cli_command_unlink)
+    sp_agt = sub.add_parser("agent", help="Manage subagents").add_subparsers(dest="action", required=True)
+    p = sp_agt.add_parser("list", help="List agents from every location (user/project/plugin/vault)"); p.set_defaults(func=cli_agent_list)
+    _add_file_link_parsers(sp_agt, "agent", cli_agent_link, cli_agent_unlink)
 
     # usage
     sp_usg = sub.add_parser("usage", help="Track token usage and costs")
@@ -1334,6 +1566,12 @@ def build_parser() -> argparse.ArgumentParser:
     p = sp_vlt.add_parser("list", help="List all vault extensions"); p.set_defaults(func=cli_vault_list)
     p = sp_vlt.add_parser("migrate", help="Move global extensions to vault"); p.set_defaults(func=cli_vault_migrate)
     p = sp_vlt.add_parser("add", help="Add extension to vault"); p.add_argument("path"); p.add_argument("-t", "--type", choices=["skill", "command", "agent"]); p.set_defaults(func=cli_vault_add)
+    if is_symlink_supported():
+        p = sp_vlt.add_parser("import", help="Move skills/commands/agents into the vault, leaving a symlink behind (`add` copies instead)")
+        p.add_argument("type", choices=("skill", "command", "agent")); p.add_argument("names", nargs="+", metavar="NAME|PATH")
+        p.add_argument("--from", dest="from_", choices=("global", "project"),
+                       help="Only consider the item in this scope (when the name is found in both)")
+        p.set_defaults(func=cli_vault_import)
     p = sp_vlt.add_parser("install", help="Install extension from marketplace directly to vault"); p.add_argument("marketplace"); p.add_argument("name"); p.add_argument("-t", "--type", choices=["skill", "command", "agent"], default="skill"); p.set_defaults(func=cli_vault_install)
     p = sp_vlt.add_parser("link-global", help="Symlink vault extension to global ~/.claude/"); p.add_argument("type"); p.add_argument("name"); p.add_argument("--mirror-agents", action="store_true", help="Also symlink a skill into ~/.agents/skills for cross-agent tools"); p.add_argument("--force-agents", action="store_true", help="Override the .skill-lock.json guard when mirroring to ~/.agents/skills"); p.set_defaults(func=cli_vault_link_global)
     p = sp_vlt.add_parser("unlink-global", help="Remove symlink from global ~/.claude/"); p.add_argument("type"); p.add_argument("name"); p.add_argument("--mirror-agents", action="store_true", help="Also remove the matching ~/.agents/skills symlink"); p.set_defaults(func=cli_vault_unlink_global)

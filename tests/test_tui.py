@@ -5397,7 +5397,7 @@ def test_act_import_to_vault_failure_returns_error(tmp_path, monkeypatch):
         vault=tmp_path / "vault", installed_plugins=tmp_path / "ip.json",
         claude_dir=tmp_path / "claude",
     ))
-    monkeypatch.setattr("axt.tui.tabs.import_to_vault",
+    monkeypatch.setattr("axt.import_to_vault",
                         lambda *a, **kw: (_ for _ in ()).throw(OSError("boom")))
     s = axt.TuiState()
     s.ext_cache["skills"] = [axt.SkillInfo(
@@ -7307,9 +7307,9 @@ def test_skills_import_records_project_local_profile(tmp_path, monkeypatch):
         claude_dir=tmp_path / "claude", vault=tmp_path / "vault",
         installed_plugins=tmp_path / "ip.json"))
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr("axt.tui.tabs.import_to_vault", lambda cd, vd, item: None)
+    monkeypatch.setattr("axt.import_to_vault", lambda cd, vd, item: None)
     written = {}
-    monkeypatch.setattr("axt.tui.tabs.write_profile",
+    monkeypatch.setattr("axt.write_profile",
                         lambda cwd, profile: written.setdefault("profile", profile))
     s = axt.TuiState()
     s.ext_cache["skills"] = [axt.SkillInfo(

@@ -66,7 +66,7 @@ pip install -e ".[dev,windows]"
 axt --version
 ```
 
-> On Windows, `axt skill link` / `unlink` are unavailable (symlinks require elevated privileges). All other features work normally.
+> On Windows, `axt skill|command|agent link` / `unlink` and `axt vault import` are unavailable (symlinks require elevated privileges). All other features work normally.
 
 ### (Optional) Activate the Claude Skill
 
@@ -86,6 +86,8 @@ axt --theme light                  # force a theme for this run (auto / dark / l
 # Inspection (read-only — safe to run anytime)
 axt plugin list
 axt skill list
+axt command list
+axt agent list
 axt mcp list
 axt hook list
 axt market list
@@ -101,6 +103,8 @@ axt mcp disable <server-name>      # project-scoped (disabledMcpServers)
 axt mcp disable --global <name>    # user-scope server off in every project (enable --global restores)
 axt hook disable <index>          # index from `axt hook list`
 axt vault link-global <type> <name>
+axt command link <name> --scope project   # same as `p` on the TUI Commands sub-tab
+axt vault import skill <name>      # move into the vault, leave a symlink (TUI `i`)
 ```
 
 Full CLI inventory: [`FEATURES.md`](./FEATURES.md).

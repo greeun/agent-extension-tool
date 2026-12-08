@@ -49,7 +49,7 @@ from dataclasses import dataclass, field, replace as dc_replace
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Optional, Sequence, TypeVar
 
-__version__ = "1.26.1"
+__version__ = "1.27.0"
 
 T = TypeVar("T")
 
@@ -2993,6 +2993,167 @@ def import_to_vault(
     _move_path(src_path, dest_path, is_dir=(item.type == "skill"))
     # Leave a symlink behind so Claude Code keeps finding it.
     os.symlink(dest_path, src_path)
+
+
+# ─── Skill / command / agent rows across scopes (shared by CLI and TUI) ─────
+#
+# A "file item" is one row of the Skills / Commands / Agents listings: a skill
+# directory or a command/agent `.md` file, found in ~/.claude, the project's
+# .claude, the `.agents` mirror trees, an enabled plugin, or vault storage.
+# The TUI's p/g/i keys and the CLI's link/unlink/import subcommands both act
+# on these rows through the helpers below.
+
+FILE_ITEM_SUBS: tuple[str, ...] = ("skills", "commands", "agents")
+
+
+class ItemActionRefused(ValueError):
+    """A guard refused the action (the item is plugin-bundled, installer-owned,
+    already in the vault, not a symlink…) — as opposed to an I/O failure."""
+
+
+def file_item_type(sub: str) -> str:
+    """`skills` → `skill` (the vault item type for a listing sub-key)."""
+    return dict(LINKABLE_TYPES)[sub]
+
+
+def file_item_disk_path(sub: str, item: Any) -> str:
+    return item.path if sub == "skills" else item.source_path
+
+
+def file_item_base_name(sub: str, item: Any) -> str:
+    """Scope-independent identity: dir name for skills, stem for .md files.
+    (Display names of plugin-sourced items carry a `plugin:` prefix, so the
+    on-disk name is the cross-scope match key.)"""
+    p = Path(file_item_disk_path(sub, item))
+    return p.name if sub == "skills" else p.stem
+
+
+def file_scope_dir(sub: str, scope: str, project_dir: os.PathLike[str] | str) -> Path:
+    """Directory holding scope links: global → ~/.claude/<sub>,
+    project → <project>/.claude/<sub>."""
+    if sub == "skills":
+        return Path(PATHS.skills) if scope == "global" else Path(project_dir) / ".claude" / "skills"
+    return (Path(PATHS.claude_dir) / sub) if scope == "global" else Path(project_dir) / ".claude" / sub
+
+
+def file_item_in_scope(sub: str, item: Any, scope: str) -> bool:
+    """True when the row is an entry Claude loads in `scope`. `.agents` rows
+    share the "user"/"project" source but Claude never reads that tree, so
+    they must not count as active nor be what an unlink removes."""
+    if item.source != ("user" if scope == "global" else "project"):
+        return False
+    return ".agents" not in Path(file_item_disk_path(sub, item)).parts
+
+
+def file_item_in_vault(sub: str, item: Any) -> bool:
+    """The row's content lives in vault storage.
+
+    Compares against the resolved per-type vault SUBDIR, not the vault root:
+    `~/.axt/vault/<sub>` may itself be a symlink to external storage, in
+    which case fully-resolved item paths never contain the vault root but do
+    land inside the subdir's target."""
+    if sub not in FILE_ITEM_SUBS:
+        return False
+    try:
+        p = Path(file_item_disk_path(sub, item)).resolve()
+        vault_sub = (Path(PATHS.vault) / sub).resolve()
+    except OSError:
+        return False
+    return p.is_relative_to(vault_sub)
+
+
+def list_file_items(sub: str, project_dir: os.PathLike[str] | str) -> list:
+    """Every row of a Skills / Commands / Agents listing: all discoverable
+    locations plus vault-stored items nothing links to yet."""
+    if sub == "skills":
+        items: list = list_all_skills(project_dir=project_dir)
+    elif sub == "commands":
+        items = list_commands(project_dir=project_dir)
+    elif sub == "agents":
+        items = list_all_agents(project_dir=project_dir)
+    else:
+        raise ValueError(f"Unknown item kind: {sub}")
+    return items + list_vault_only_items(sub, items)
+
+
+def link_file_item(sub: str, item: Any, scope: str,
+                   project_dir: os.PathLike[str] | str,
+                   *, name: Optional[str] = None,
+                   record_profile: bool = False) -> Path:
+    """Symlink the row's resolved content into the scope directory.
+
+    The link keeps the row's on-disk entry name (resolving may change the
+    basename) unless `name` overrides it. With `record_profile`, a project
+    link whose target lives in the vault is recorded in `.axt-profile.json`
+    so `axt project sync` keeps it instead of removing it as an orphan."""
+    disk = Path(file_item_disk_path(sub, item))
+    try:
+        target = disk.resolve()
+    except OSError:
+        target = disk
+    entry = name or disk.name
+    dest_dir = file_scope_dir(sub, scope, project_dir)
+    link_path = safe_child(dest_dir, entry)
+    if link_path.is_symlink() or link_path.exists():
+        raise ItemActionRefused(f"{entry} already exists in {scope} scope ({link_path})")
+    link_skill(dest_dir, target, name=entry)
+    if record_profile and scope == "project" and file_item_in_vault(sub, item):
+        profile = read_profile(project_dir) or empty_profile()
+        write_profile(project_dir, profile.with_added(sub, entry))
+    return link_path
+
+
+def unlink_file_item(sub: str, item: Any, scope: str,
+                     project_dir: Optional[os.PathLike[str] | str] = None) -> Path:
+    """Remove the row's scope entry when it is a symlink. Real files and
+    directories are never deleted. With `project_dir`, a matching
+    `.axt-profile.json` entry is dropped too so `project sync` does not
+    recreate the link."""
+    p = Path(file_item_disk_path(sub, item))
+    if not p.is_symlink():
+        raise ItemActionRefused(
+            f"{file_item_base_name(sub, item)} is not a symlink in {scope} scope (cannot unlink)")
+    p.unlink()
+    if project_dir is not None and scope == "project":
+        profile = read_profile(project_dir)
+        if profile is not None and p.name in getattr(profile, sub):
+            write_profile(project_dir, profile.with_removed(sub, p.name))
+    return p
+
+
+def import_file_item(sub: str, item: Any, project_dir: os.PathLike[str] | str) -> str:
+    """Move one row's content into vault storage, leaving a symlink behind.
+    Returns the imported entry name.
+
+    Raises :class:`ItemActionRefused` for plugin-bundled, installer-owned and
+    already-vaulted rows; I/O failures propagate as OSError/FileExistsError."""
+    if item.source == "plugin":
+        raise ItemActionRefused("Plugin-bundled items stay with their plugin (not importable)")
+    if getattr(item, "owner", "") == "installer":
+        raise ItemActionRefused(
+            f"{SKILL_LOCK_NAME} manages {item.name} — update it with its installer; "
+            "link it into a scope instead (TUI g/p, `axt skill link`)")
+    if file_item_in_vault(sub, item):
+        raise ItemActionRefused("Already in vault")
+    disk = Path(file_item_disk_path(sub, item))
+    vitem = VaultItem(name=disk.name, type=file_item_type(sub), path=str(disk), description="")
+    import_to_vault(PATHS.claude_dir, PATHS.vault, vitem)
+    if item.source == "project":
+        # import_to_vault left a symlink at the project path; record it in
+        # .axt-profile.json so sync_project won't unlink it as an orphan.
+        # `.claude/<sub>/` sources go under their type key; a skill that lived
+        # in the project `.agents/skills/` goes under `agentsMirror`, which is
+        # the set sync_project reconciles that tree against.
+        pd = Path(project_dir)
+        key = None
+        if (pd / ".claude") in disk.parents:
+            key = sub
+        elif sub == "skills" and project_agents_dir(pd) in disk.parents:
+            key = "agents_mirror"
+        if key:
+            profile = read_profile(pd) or empty_profile()
+            write_profile(pd, profile.with_added(key, disk.name))
+    return disk.name
 
 
 def migrate_to_vault(
