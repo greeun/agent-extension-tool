@@ -111,6 +111,29 @@ def test_vault_import_moves_and_leaves_symlink(env):
     assert code == 0 and "Already in vault" in out
 
 
+def test_vault_import_of_a_linked_source_registers_a_link(env):
+    """`skill link <path>` then `vault import`: the content is not moved —
+    the vault entry links to it — and a second import reads as already done."""
+    repo = _skill(env["tmp"] / "repo", "linked")
+    code, out, _ = _run(["skill", "link", str(repo)])
+    assert code == 0, out
+    code, out, _ = _run(["vault", "import", "skill", "linked"])
+    assert code == 0, out
+    assert "Registered skill linked in vault as a link" in out
+    stored = env["vault"] / "skills" / "linked"
+    assert stored.is_symlink() and stored.resolve() == repo.resolve()
+    assert repo.is_dir() and not repo.is_symlink()
+    code, out, err = _run(["vault", "import", "skill", "linked"])
+    assert code == 0 and "Already in vault" in out, out + err
+
+
+def test_project_link_of_vault_item_refuses_alias(env):
+    _skill(env["vault"] / "skills", "gamma")
+    code, out, _ = _run(["skill", "link", "gamma", "-n", "g2", "--scope", "project"])
+    assert code == 1
+    assert not (env["proj"] / ".claude" / "skills" / "g2").exists()
+
+
 def test_vault_import_project_command_records_profile_and_survives_sync(env):
     src = env["proj"] / ".claude" / "commands" / "fmt.md"
     src.parent.mkdir(parents=True)

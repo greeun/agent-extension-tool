@@ -3011,6 +3011,10 @@ class ItemActionRefused(ValueError):
     already in the vault, not a symlink…) — as opposed to an I/O failure."""
 
 
+class ItemAlreadyInVault(ItemActionRefused):
+    """Import found nothing to do: the content is already vault-managed."""
+
+
 def file_item_type(sub: str) -> str:
     """`skills` → `skill` (the vault item type for a listing sub-key)."""
     return dict(LINKABLE_TYPES)[sub]
@@ -3096,8 +3100,15 @@ def link_file_item(sub: str, item: Any, scope: str,
     link_path = safe_child(dest_dir, entry)
     if link_path.is_symlink() or link_path.exists():
         raise ItemActionRefused(f"{entry} already exists in {scope} scope ({link_path})")
+    record = record_profile and scope == "project" and file_item_in_vault(sub, item)
+    if record and entry != disk.name:
+        # The profile names vault entries; `project sync` could not find an
+        # alias in the vault and would remove the link as an orphan.
+        raise ItemActionRefused(
+            f"A vault {file_item_type(sub)} keeps its vault name in project scope "
+            f"({disk.name}); omit -n/--name")
     link_skill(dest_dir, target, name=entry)
-    if record_profile and scope == "project" and file_item_in_vault(sub, item):
+    if record:
         profile = read_profile(project_dir) or empty_profile()
         write_profile(project_dir, profile.with_added(sub, entry))
     return link_path
@@ -3134,8 +3145,19 @@ def import_file_item(sub: str, item: Any, project_dir: os.PathLike[str] | str) -
             f"{SKILL_LOCK_NAME} manages {item.name} — update it with its installer; "
             "link it into a scope instead (TUI g/p, `axt skill link`)")
     if file_item_in_vault(sub, item):
-        raise ItemActionRefused("Already in vault")
+        raise ItemAlreadyInVault("Already in vault")
     disk = Path(file_item_disk_path(sub, item))
+    if disk.is_symlink():
+        # A linked source is registered, not moved: import_to_vault makes the
+        # vault entry a link to the same content. A second import must read
+        # as "already there", not as a name collision.
+        stored = Path(PATHS.vault) / sub / disk.name
+        try:
+            same = stored.exists() and stored.resolve() == disk.resolve()
+        except OSError:
+            same = False
+        if same:
+            raise ItemAlreadyInVault(f"Already in vault (as a link to {disk.resolve()})")
     vitem = VaultItem(name=disk.name, type=file_item_type(sub), path=str(disk), description="")
     import_to_vault(PATHS.claude_dir, PATHS.vault, vitem)
     if item.source == "project":

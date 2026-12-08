@@ -55,7 +55,7 @@
 | ID | SC | Title | Preconditions | Input | Expected Output | Pri | US | Gap |
 |---|---|---|---|---|---|---|---|---|
 | TC-SMOKE-009 | SC-SMOKE-003 | `--help` 는 exit 0 | `NO_COLOR` | `main(["--help"])` | `SystemExit.code == 0` | Critical | US-SYS01 AC3 | COVERED `test_cli.py::test_help_flag_lists_subcommands` |
-| TC-SMOKE-010 | SC-SMOKE-003 | 12개 명령 그룹이 모두 노출 | 동상 | 동상 | stdout 에 `tui`·`context`·`market`·`mcp`·`hook`·`plan`·`plugin`·`project`·`skill`·`usage`·`vault`·`update` 전부 | Critical | US-SYS01 AC3 | PARTIAL — 기존 테스트는 9개만 확인(`hook`·`update`·`tui` 누락) |
+| TC-SMOKE-010 | SC-SMOKE-003 | 14개 명령 그룹이 모두 노출 | 동상 | 동상 | stdout 에 `tui`·`context`·`market`·`mcp`·`hook`·`plan`·`plugin`·`project`·`skill`·`command`·`agent`·`usage`·`vault`·`update` 전부 | Critical | US-SYS01 AC3 | PARTIAL — 기존 테스트는 9개만 확인(`hook`·`update`·`tui` 누락) |
 | TC-SMOKE-011 | SC-SMOKE-003 | 리프 서브명령 총합이 41개 | 공통 | `build_parser()` 의 서브파서 트리 순회 | 리프 개수 41 (`FEATURES.md` 집계와 일치). POSIX 기준 — Windows 는 `skill link`/`unlink` 2개가 빠진 39 | Critical | US-SYS01 AC3 | NEW |
 
 ## 4. 빈 환경 생존 (읽기 전용)

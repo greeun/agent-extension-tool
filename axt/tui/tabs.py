@@ -4496,8 +4496,6 @@ def _act_skill_unlink(state: TuiState, stdscr: Any, sub: str, key: int) -> Optio
     return "Cancelled"
 
 
-# sub-tab key → vault item type, derived from the canonical pairs in core.
-_SUB_ITEM_TYPE: dict[str, str] = dict(LINKABLE_TYPES)
 
 
 def _import_one(state: TuiState, sub: str, item: Any) -> tuple[bool, str]:

@@ -888,8 +888,13 @@ def cli_vault_import(args) -> int:
             print(_red("✗ " + _ambiguous(kind, ref, sub, candidates)), file=sys.stderr)
             failed += 1
             continue
+        src_path = Path(file_item_disk_path(sub, candidates[0]))
+        was_link = src_path.is_symlink()
         try:
             name = import_file_item(sub, candidates[0], cwd)
+        except ItemAlreadyInVault as exc:
+            print(_yellow(f'⊘ {kind} "{ref}": {exc}'))
+            continue
         except ItemActionRefused as exc:
             print(_yellow(f'⊘ {kind} "{ref}": {exc}'))
             failed += 1
@@ -898,8 +903,13 @@ def cli_vault_import(args) -> int:
             print(_red(f'✗ {kind} "{ref}": import failed: {exc}'), file=sys.stderr)
             failed += 1
             continue
-        print(_green(f"✓ Imported {kind} {name} into vault "
-                     f"(symlink left at {file_item_disk_path(sub, candidates[0])})"))
+        if was_link:
+            # import_to_vault does not move a linked source: the vault entry
+            # becomes a link to the same content, which stays where it is.
+            print(_green(f"✓ Registered {kind} {name} in vault as a link to "
+                         f"{_resolved(str(src_path))} (content not moved; {src_path} unchanged)"))
+        else:
+            print(_green(f"✓ Imported {kind} {name} into vault (symlink left at {src_path})"))
     return 1 if failed else 0
 
 

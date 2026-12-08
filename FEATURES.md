@@ -110,7 +110,7 @@ TUI 대시보드 실행. 최초 실행(마커 `~/.config/axt/onboarded` 부재) 
 | `list` | — | vault의 모든 확장 표. 저장소 단위 clone(루트에 SKILL.md가 없는 `<repo>/skills/<name>/SKILL.md`)은 하위 스킬을 각자 이름으로 표시 — 이름이 겹치면 최상위 스킬 우선 |
 | `migrate` | — | `~/.claude/skills,commands,agents` → vault 이동 — 대상 없는(broken) 심볼릭 링크는 이동하지 않고 리포트만 함(삭제 안 함) |
 | `add <path>` | 경로 + `-t/--type` | vault 추가 (파일/디렉터리 복사) |
-| `import <type> <name\|path>...` | skill/command/agent + 이름들 + `--from {global,project}` | TUI `i`와 같다. 원본을 vault로 옮기고 원위치에 symlink를 남긴다(`add`는 복사). plugin 소속·`.skill-lock.json` 설치기 소유 항목은 거부, 이미 vault면 건너뜀. project 원본은 `.axt-profile.json`에 기록(`.agents/skills` 원본은 `agentsMirror`). 이름별로 결과를 출력하고 하나라도 실패하면 종료 코드 1 (Windows 미지원) |
+| `import <type> <name\|path>...` | skill/command/agent + 이름들 + `--from {global,project}` | TUI `i`와 같다. 원본을 vault로 옮기고 원위치에 symlink를 남긴다(`add`는 복사). 원본이 이미 symlink(예: `skill link <path>`로 연결한 저장소)이면 옮기지 않고 vault 항목을 같은 실체를 가리키는 링크로 등록한다. plugin 소속·`.skill-lock.json` 설치기 소유 항목은 거부, 이미 vault면 건너뜀. project 원본은 `.axt-profile.json`에 기록(`.agents/skills` 원본은 `agentsMirror`). 이름별로 결과를 출력하고 하나라도 실패하면 종료 코드 1 (Windows 미지원) |
 | `install <marketplace> <name>` | 마켓 + 이름 + `-t/--type` (기본 `skill`) | 마켓→vault 직접 설치 |
 | `link-global <type> <name>` | 타입 + 이름 + `--mirror-agents` `--force-agents` | `~/.claude/{type}s/`에 symlink. `--mirror-agents`(skill 한정)로 `~/.agents/skills/`에도 vault를 직접 가리키는 symlink 병행 생성 — `.skill-lock.json`(서드파티 설치기 소유 표시)이 같은 이름을 소유하면 기본 거부, `--force-agents`로 강제. lock에 없는 이름은 미러 가능 |
 | `unlink-global <type> <name>` | 타입 + 이름 + `--mirror-agents` | symlink 제거. `--mirror-agents`로 `~/.agents/skills/`의 대응 symlink도 제거 (이 vault 항목을 가리킬 때만) |
@@ -262,6 +262,7 @@ Plan 라벨 + "API-rate estimates" 캡션(구독 청구액이 아님을 명시) 
 - `link_to_agents`, `unlink_from_agents`, `skill_lock_names`, `skill_lock_owns` — skill을 `~/.agents/skills/`에도 미러(vault 원본을 직접 가리킴). `.skill-lock.json`(서드파티 설치기 소유 표시)의 `skills`에 같은 이름이 있거나 lock을 읽을 수 없으면 기본 거부, `force=True`로 우회
 - `link_to_project_agents`, `unlink_from_project_agents`, `project_agents_dir` — 같은 미러를 `<project>/.agents/skills/`에 생성/제거하고 `.axt-profile.json`의 `agentsMirror`에 기록/삭제. `sync_project`가 이 선언을 기준으로 프로젝트 `.agents/skills/`를 조정. 프로젝트 `.agents`가 `~/.agents`와 같으면(HOME) 전역 미러와 충돌하므로 거부/건너뜀
 - `import_to_vault`, `migrate_to_vault`
+- `list_file_items`, `link_file_item`, `unlink_file_item`, `import_file_item`, `file_scope_dir`, `file_item_in_scope`, `file_item_in_vault` — Skills/Commands/Agents 행 단위 동작. TUI `p`/`g`/`i`와 CLI `skill|command|agent link/unlink`, `vault import`가 함께 사용. 거부는 `ItemActionRefused`(이미 vault면 하위 클래스 `ItemAlreadyInVault`)
 - **Windows 미지원**: symlink 생성 fail-safe 메시지
 
 ### 3.5 marketplace (Section 5)
