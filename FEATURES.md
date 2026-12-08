@@ -21,7 +21,7 @@ TUI 대시보드 실행. 최초 실행(마커 `~/.config/axt/onboarded` 부재) 
 ### 1.2 `axt context` (1)
 세션 시작 컨텍스트 사용량 분석.
 - 옵션: `--detail`, `--json`, `--category <name>`, `--scope {project,global}`, `--model <id>`
-- `--scope project`는 TUI Context 탭의 Project 서브탭과 같은 행(현재 프로젝트가 더하는 소스)만 남긴다. 합계·사용률은 세션 전체 값 그대로
+- `--detail`은 TUI Context 탭 Project 서브탭처럼 소스를 항목 단위로 보여 준다. `--scope`는 TUI의 Scope 열 값으로 행을 거른다(`project` = 현재 프로젝트가 더하는 소스, `global` = 모든 세션 공통). 합계·사용률은 세션 전체 값 그대로
 - 출력: 카테고리별 토큰/비용 표 또는 JSON(소스마다 `scope` 포함)
 
 ### 1.2a `axt memory` (2)

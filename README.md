@@ -108,7 +108,7 @@ axt vault import skill <name>      # move into the vault, leave a symlink (TUI `
 axt vault scan                     # which projects use each vault item (TUI `f`)
 axt vault unlink-all skill <name>  # unlink it from every project that uses it (TUI `U`)
 axt memory list                    # this project's Claude memory files
-axt context --scope project        # only what this project adds (TUI Context > Project)
+axt context --detail --scope project  # item rows (TUI Context > Project), only what this project adds
 ```
 
 Full CLI inventory: [`FEATURES.md`](./FEATURES.md).

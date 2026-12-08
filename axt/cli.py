@@ -89,8 +89,8 @@ def cli_context(args) -> int:
         avg_turns_per_session=30,
         avg_sessions_per_day=5,
     )
-    # --scope project is the TUI Context tab's Project sub-tab. Totals stay
-    # the whole session's: the filter narrows the rows, not the context.
+    # --scope keeps the rows of one ContextSource.scope (the TUI's Scope
+    # column). Totals stay the whole session's: it narrows rows, not context.
     scope = getattr(args, "scope", None)
     sources = [s for s in result.sources if not scope or s.scope == scope]
     if args.json:

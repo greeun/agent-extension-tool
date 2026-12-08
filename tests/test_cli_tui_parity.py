@@ -1,6 +1,6 @@
 """CLI parity with the remaining TUI-only actions: Vault `f`/`F` (`vault scan`),
-Vault `U` (`vault unlink-all`), Context Project `d` (`memory list/delete`) and
-the Project sub-tab itself (`context --scope project`), and Space-mark bulk
+Vault `U` (`vault unlink-all`), Context Project `d` (`memory list/delete`),
+the Scope column as a filter (`context --scope`), and Space-mark bulk
 p/g (`skill|command|agent link/unlink` with several names)."""
 from __future__ import annotations
 
@@ -154,7 +154,7 @@ def test_memory_delete_aborts_without_confirmation(env, monkeypatch):
     assert code == 1 and (mem / "foo.md").exists()
 
 
-# ─── context --scope (TUI Context Project sub-tab) ──────────────────────────
+# ─── context --scope (the TUI's Scope column as a filter) ──────────────────────────
 
 
 def test_context_scope_project_keeps_only_project_sources(env, monkeypatch):
