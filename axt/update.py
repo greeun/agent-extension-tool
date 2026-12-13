@@ -4,13 +4,24 @@
 A per-type Updater registry over the extension inventory. Two entry points:
 ``check_all_updates`` (dry-run report) and ``apply_updates`` (perform).
 Capability tiers: 1 auto-apply, 2 report-only, 3 delegate.
+
+Both entry points fan out over threads (every check and apply is dominated by
+git / network / subprocess wait). Shared state is guarded so parallel work
+never races: one lock per git working tree (fetch/pull on the same repo would
+collide on `index.lock`), one lock around `installed_plugins.json`
+read-modify-write, and apply runs each marketplace's own work (its sync plus
+the plugins it ships) serially inside one lane.
 """
 from __future__ import annotations
 
+import queue
 import re
 import shutil
 import subprocess
 import tempfile
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Callable, Optional
@@ -30,6 +41,36 @@ from axt.core import (
 
 
 # ── Section 4.5: Update orchestration ───────────────────────────────────────
+
+UPDATE_CONCURRENCY = 8  # threads for a check sweep / an apply batch
+
+# installed_plugins.json is rewritten read-modify-write; two plugin applies
+# from different marketplace lanes must not interleave and drop each other's
+# entry.
+_INSTALLED_PLUGINS_LOCK = threading.Lock()
+
+# One lock per git working tree: several standalone items can live in one
+# repo (a skills monorepo), and concurrent `git fetch`/`pull` on the same repo
+# fail on its lock files.
+_GIT_ROOT_LOCKS: dict[str, threading.Lock] = {}
+_GIT_ROOT_LOCKS_GUARD = threading.Lock()
+
+
+# A sweep checks every item of a skills monorepo: fetch that repo once, and
+# let the rest (waiting on its lock) reuse the fresh remote refs. Only read
+# and written under the repo's own lock.
+_GIT_FETCH_REUSE_S = 30.0
+_GIT_ROOT_FETCHED: dict[str, float] = {}
+
+
+def _git_root_lock(root: Path) -> threading.Lock:
+    with _GIT_ROOT_LOCKS_GUARD:
+        return _GIT_ROOT_LOCKS.setdefault(str(root), threading.Lock())
+
+
+def _record_installed_plugin(plugin_id: str, **fields) -> None:
+    with _INSTALLED_PLUGINS_LOCK:
+        update_installed_plugin(PATHS.installed_plugins, plugin_id, **fields)
 
 @dataclass(frozen=True)
 class UpdateStatus:
@@ -242,8 +283,8 @@ def _plugin_apply(name: str, no_sync: bool = False) -> UpdateResult:
     new_sha = _full_head_sha(loc)
     new_path = str(Path(PATHS.plugin_cache) / mk / pname / new_ver)
     _materialize_dir(Path(src), Path(new_path))
-    update_installed_plugin(PATHS.installed_plugins, plugin_id,
-                            version=new_ver, git_commit_sha=new_sha, install_path=new_path)
+    _record_installed_plugin(plugin_id, version=new_ver, git_commit_sha=new_sha,
+                             install_path=new_path)
     updated = (before != new_ver) or (cur.get("gitCommitSha") != new_sha)
     return UpdateResult("plugin", plugin_id, before, new_ver, updated, "reinstall")
 
@@ -271,8 +312,8 @@ def _apply_external_plugin(plugin_id: str, pname: str, mk: str, source: dict,
         _materialize_dir(plugin_dir, Path(new_path))
     finally:
         shutil.rmtree(work, ignore_errors=True)
-    update_installed_plugin(PATHS.installed_plugins, plugin_id,
-                            version=new_ver, git_commit_sha=new_sha, install_path=new_path)
+    _record_installed_plugin(plugin_id, version=new_ver, git_commit_sha=new_sha,
+                             install_path=new_path)
     updated = (before != new_ver) or ((cur.get("gitCommitSha") or "").lower() != new_sha.lower())
     return UpdateResult("plugin", plugin_id, before, new_ver, updated, "clone")
 
@@ -311,13 +352,21 @@ def _git_dir_status(item_type: str, name: str, real_dir: Path) -> UpdateStatus:
     root = _find_git_root(real_dir)
     if root is None:
         return UpdateStatus(item_type, name, 2, "local", "local", False, note="manual (non-git)")
+    with _git_root_lock(root):
+        return _git_root_status(item_type, name, root)
+
+
+def _git_root_status(item_type: str, name: str, root: Path) -> UpdateStatus:
     code, out, err = _git(["git", "-C", str(root), "rev-parse", "--short", "HEAD"])
     if code != 0:
         return UpdateStatus(item_type, name, 1, "?", "?", False, error=err.strip())
     current = out.strip()
-    code, _, err = _git(["git", "-C", str(root), "fetch", "--quiet"])
-    if code != 0:
-        return UpdateStatus(item_type, name, 1, current, "?", False, error=err.strip() or "fetch failed")
+    if time.monotonic() - _GIT_ROOT_FETCHED.get(str(root), -1e9) > _GIT_FETCH_REUSE_S:
+        code, _, err = _git(["git", "-C", str(root), "fetch", "--quiet"])
+        if code != 0:
+            return UpdateStatus(item_type, name, 1, current, "?", False,
+                                error=err.strip() or "fetch failed")
+        _GIT_ROOT_FETCHED[str(root)] = time.monotonic()
     code, out, err = _git(["git", "-C", str(root), "rev-parse", "--short", "@{u}"])
     if code != 0:
         return UpdateStatus(item_type, name, 1, current, "?", False, note="no upstream")
@@ -330,6 +379,11 @@ def _git_dir_apply(item_type: str, name: str, real_dir: Path) -> UpdateResult:
     root = _find_git_root(real_dir)
     if root is None:
         return UpdateResult(item_type, name, "local", "local", False, "skipped", error="non-git")
+    with _git_root_lock(root):
+        return _git_root_pull(item_type, name, root)
+
+
+def _git_root_pull(item_type: str, name: str, root: Path) -> UpdateResult:
     code, out, _ = _git(["git", "-C", str(root), "rev-parse", "--short", "HEAD"])
     before = out.strip() if code == 0 else "?"
     code, _, err = _git(["git", "-C", str(root), "pull", "--ff-only"])
@@ -344,9 +398,20 @@ def _standalone(items, get_path):
     return [(it.name, get_path(it)) for it in items if not it.plugin and it.source == "user"]
 
 
+def _git_items_check(item_type: str, pairs: list[tuple[str, str]]) -> list[UpdateStatus]:
+    """`_git_dir_status` for every (name, path) concurrently, in input order.
+    Items of one repo serialize on that repo's lock; the first one fetches and
+    the rest reuse that fetch (`_GIT_FETCH_REUSE_S`)."""
+    if not pairs:
+        return []
+    workers = min(UPDATE_CONCURRENCY, len(pairs))
+    with ThreadPoolExecutor(max_workers=workers) as ex:
+        return list(ex.map(lambda np: _git_dir_status(item_type, np[0], _resolve_real_dir(np[1])),
+                           pairs))
+
+
 def _skill_check_all() -> list[UpdateStatus]:
-    return [_git_dir_status("skill", n, _resolve_real_dir(p))
-            for n, p in _standalone(list_all_skills(), lambda s: s.path)]
+    return _git_items_check("skill", _standalone(list_all_skills(), lambda s: s.path))
 
 
 def _skill_apply(name: str, no_sync: bool = False) -> UpdateResult:
@@ -357,8 +422,7 @@ def _skill_apply(name: str, no_sync: bool = False) -> UpdateResult:
 
 
 def _command_check_all() -> list[UpdateStatus]:
-    return [_git_dir_status("command", n, _resolve_real_dir(p))
-            for n, p in _standalone(list_commands(), lambda c: c.source_path)]
+    return _git_items_check("command", _standalone(list_commands(), lambda c: c.source_path))
 
 
 def _command_apply(name: str, no_sync: bool = False) -> UpdateResult:
@@ -369,8 +433,7 @@ def _command_apply(name: str, no_sync: bool = False) -> UpdateResult:
 
 
 def _agent_check_all() -> list[UpdateStatus]:
-    return [_git_dir_status("agent", n, _resolve_real_dir(p))
-            for n, p in _standalone(list_all_agents(), lambda a: a.source_path)]
+    return _git_items_check("agent", _standalone(list_all_agents(), lambda a: a.source_path))
 
 
 def _agent_apply(name: str, no_sync: bool = False) -> UpdateResult:
@@ -495,16 +558,21 @@ def _updater_by_type() -> dict[str, Updater]:
     return {u.item_type: u for u in UPDATERS}
 
 
+def _run_check(u: Updater) -> list[UpdateStatus]:
+    try:
+        return list(u.check_all())
+    except Exception as e:  # noqa: BLE001 — isolate a broken updater
+        return [UpdateStatus(u.item_type, "*", u.tier, "?", "?", False, error=str(e))]
+
+
 def check_all_updates(types: Optional[list[str]] = None) -> list[UpdateStatus]:
-    out: list[UpdateStatus] = []
-    for u in UPDATERS:
-        if types and u.item_type not in types:
-            continue
-        try:
-            out.extend(u.check_all())
-        except Exception as e:  # noqa: BLE001 — isolate a broken updater
-            out.append(UpdateStatus(u.item_type, "*", u.tier, "?", "?", False, error=str(e)))
-    return out
+    """Run every selected updater's check at once; output keeps UPDATERS order."""
+    selected = [u for u in UPDATERS if not types or u.item_type in types]
+    if not selected:
+        return []
+    with ThreadPoolExecutor(max_workers=len(selected)) as ex:
+        per_updater = list(ex.map(_run_check, selected))
+    return [s for statuses in per_updater for s in statuses]
 
 
 # ── update-status disk cache ────────────────────────────────────────────────
@@ -550,16 +618,89 @@ def load_cached_update_statuses() -> tuple[list[UpdateStatus], Optional[str]]:
     return out, checked_at if isinstance(checked_at, str) else None
 
 
-def apply_updates(targets: list[tuple[str, str]], *, no_sync: bool = False) -> list[UpdateResult]:
+def _apply_one(by_type: dict[str, Updater], item_type: str, name: str,
+               no_sync: bool) -> UpdateResult:
+    u = by_type.get(item_type)
+    if u is None or u.apply_one is None:
+        return UpdateResult(item_type, name, "?", "?", False, "skipped", error="not applicable")
+    try:
+        return u.apply_one(name, no_sync=no_sync)
+    except Exception as e:  # noqa: BLE001
+        return UpdateResult(item_type, name, "?", "?", False, "error", error=str(e))
+
+
+def _lane_key(item_type: str, name: str) -> tuple[str, ...]:
+    """Targets sharing a key run serially, in one thread. A marketplace and
+    the plugins it ships share one lane: each plugin apply syncs (git pulls)
+    that marketplace clone, so they must not run side by side. Everything else
+    gets its own lane; git-backed items still serialize per repo on its lock."""
+    if item_type == "marketplace":
+        return ("marketplace", name)
+    if item_type == "plugin":
+        return ("marketplace", _parse_plugin_id(name)[1])
+    return (item_type, name)
+
+
+def _run_lane(by_type: dict[str, Updater], lane: list[tuple[int, str, str]],
+              no_sync: bool, emit: Callable[[int, UpdateResult], None]) -> None:
+    """Apply one lane in order: the marketplace's own sync first, then its
+    plugins. Once the marketplace synced, later plugins skip their redundant
+    sync (`no_sync`), so N plugins of one marketplace cost one git pull."""
+    lane = sorted(lane, key=lambda t: (t[1] != "marketplace", t[0]))
+    synced = no_sync
+    for idx, item_type, name in lane:
+        res = _apply_one(by_type, item_type, name, synced if item_type == "plugin" else no_sync)
+        if item_type == "marketplace" and not res.error:
+            synced = True
+        elif item_type == "plugin" and not (res.error or "").startswith("sync failed"):
+            synced = True
+        emit(idx, res)
+
+
+
+def _run_lane_safe(by_type: dict[str, Updater], lane: list[tuple[int, str, str]],
+                   no_sync: bool, emit: Callable[[int, UpdateResult], None]) -> None:
+    """`_run_lane`, but every item of the lane is always emitted exactly once,
+    even if the lane itself blows up: the collector counts emits, so a lost
+    one would hang `apply_updates`."""
+    emitted: set[int] = set()
+
+    def _emit(i: int, r: UpdateResult) -> None:
+        emitted.add(i)
+        emit(i, r)
+    try:
+        _run_lane(by_type, lane, no_sync, _emit)
+    except BaseException as e:  # noqa: BLE001
+        for idx, item_type, name in lane:
+            if idx not in emitted:
+                emit(idx, UpdateResult(item_type, name, "?", "?", False, "error", error=str(e)))
+        if not isinstance(e, Exception):
+            raise
+
+
+def apply_updates(targets: list[tuple[str, str]], *, no_sync: bool = False,
+                  on_result: Optional[Callable[[UpdateResult], None]] = None,
+                  ) -> list[UpdateResult]:
+    """Apply `targets` in parallel; results come back in `targets` order.
+
+    `on_result` fires once per finished item, on the CALLING thread (never a
+    worker), so a TUI can repaint progress from it safely."""
     by_type = _updater_by_type()
-    results: list[UpdateResult] = []
-    for item_type, name in targets:
-        u = by_type.get(item_type)
-        if u is None or u.apply_one is None:
-            results.append(UpdateResult(item_type, name, "?", "?", False, "skipped", error="not applicable"))
-            continue
-        try:
-            results.append(u.apply_one(name, no_sync=no_sync))
-        except Exception as e:  # noqa: BLE001
-            results.append(UpdateResult(item_type, name, "?", "?", False, "error", error=str(e)))
-    return results
+    lanes: dict[tuple[str, ...], list[tuple[int, str, str]]] = {}
+    for idx, (item_type, name) in enumerate(targets):
+        lanes.setdefault(_lane_key(item_type, name), []).append((idx, item_type, name))
+    if not lanes:
+        return []
+    results: list[Optional[UpdateResult]] = [None] * len(targets)
+    done: queue.Queue = queue.Queue()
+    workers = min(UPDATE_CONCURRENCY, len(lanes))
+    with ThreadPoolExecutor(max_workers=workers) as ex:
+        for lane in lanes.values():
+            ex.submit(_run_lane_safe, by_type, lane, no_sync,
+                      lambda i, r: done.put((i, r)))
+        for _ in range(len(targets)):
+            idx, res = done.get()
+            results[idx] = res
+            if on_result is not None:
+                on_result(res)
+    return [r for r in results if r is not None]

@@ -10014,7 +10014,7 @@ def test_act_update_bulk_marked(monkeypatch):
     ])
     applied = {}
     monkeypatch.setattr("axt.tui.tabs.apply_updates",
-        lambda targets: (applied.setdefault("t", targets),
+        lambda targets, **kw: (applied.setdefault("t", targets),
             [axt.update.UpdateResult("plugin", "a@mk", "1", "2", True, "reinstall")])[1])
     monkeypatch.setattr("axt.tui.tabs._refresh_ext", lambda state, sub: None)
     monkeypatch.setattr("axt.tui.tabs._settle_update_status", lambda *a: None)
@@ -10038,7 +10038,7 @@ def test_act_update_bulk_reports_failure(monkeypatch):
     monkeypatch.setattr("axt.tui.tabs.check_all_updates", lambda types=None: [
         axt.update.UpdateStatus("plugin", "a@mk", 1, "1", "2", True),
     ])
-    monkeypatch.setattr("axt.tui.tabs.apply_updates", lambda targets: [
+    monkeypatch.setattr("axt.tui.tabs.apply_updates", lambda targets, **kw: [
         axt.update.UpdateResult("plugin", "a@mk", "?", "?", False, "error",
                                 error="git fetch failed"),
     ])
@@ -10081,9 +10081,16 @@ def test_act_update_bulk_flashes_current_item(monkeypatch):
         axt.update.UpdateStatus("plugin", "a@mk", 1, "1", "2", True),
         axt.update.UpdateStatus("plugin", "b@mk", 1, "1", "2", True),
     ])
-    monkeypatch.setattr("axt.tui.tabs.apply_updates", lambda targets: [
-        axt.update.UpdateResult("plugin", n, "1", "2", True, "reinstall")
-        for _, n in targets])
+    calls = []
+
+    def _apply(targets, on_result=None, **kw):
+        calls.append(list(targets))
+        out = [axt.update.UpdateResult("plugin", n, "1", "2", True, "reinstall")
+               for _, n in targets]
+        for r in out:
+            on_result(r)
+        return out
+    monkeypatch.setattr("axt.tui.tabs.apply_updates", _apply)
     monkeypatch.setattr("axt.tui.tabs._refresh_ext", lambda state, sub: None)
     monkeypatch.setattr("axt.tui.tabs._settle_update_status", lambda *a: None)
     flashes = []
@@ -10091,8 +10098,10 @@ def test_act_update_bulk_flashes_current_item(monkeypatch):
                         lambda state, msg, kind="info": flashes.append(msg))
 
     axt.tui.tabs._act_update(state, None, "plugins", ord("u"))
-    assert any("a@mk" in m and "(1/2)" in m for m in flashes)
-    assert any("b@mk" in m and "(2/2)" in m for m in flashes)
+    assert len(calls) == 1 and len(calls[0]) == 2   # one parallel batch
+    assert any("2 item(s) in parallel" in m for m in flashes)
+    assert any("(1/2)" in m and "still updating" in m for m in flashes)
+    assert any("(2/2)" in m for m in flashes)
 
 
 # ─── E2E journeys (TC-E2E-*) ─────────────────────────────────────────────────

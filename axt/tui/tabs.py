@@ -4730,12 +4730,22 @@ def _act_update_marked(state: TuiState, stdscr: Any, sub: str,
         else:
             uptodate += 1
     updated, failed, first_err = 0, 0, ""
-    # One apply_updates call per item (not one batch) so the status bar can
-    # name the item currently updating — each git fetch/pull is slow enough
-    # that a single "Updating N items…" reads as a freeze.
-    for i, target in enumerate(to_apply, start=1):
-        flash_status(state, f"Updating {target[1]} ({i}/{len(to_apply)})…")
-        res = apply_updates([target])[0]
+    # One parallel batch. `on_result` runs on this (the curses) thread as each
+    # item finishes, so the status bar can name it with (done/N) progress —
+    # each git fetch/pull is slow enough that a silent batch reads as a freeze.
+    total = len(to_apply)
+    finished = 0
+
+    def _progress(res: Any) -> None:
+        nonlocal finished
+        finished += 1
+        verb = "Failed" if res.error else "Updated"
+        rest = f", {total - finished} still updating…" if finished < total else ""
+        flash_status(state, f"{verb} {res.name} ({finished}/{total}){rest}")
+
+    if to_apply:
+        flash_status(state, f"Updating {total} item(s) in parallel…")
+    for res in (apply_updates(to_apply, on_result=_progress) if to_apply else []):
         if res.error:
             failed += 1
             first_err = first_err or f"{res.name}: {res.error}"

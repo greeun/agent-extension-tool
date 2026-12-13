@@ -703,3 +703,173 @@ def test_plugin_apply_marketplace_defined_plugin(tmp_path, monkeypatch):
     assert (dest / "skills" / "ts" / "SKILL.md").exists()
     assert not (dest / ".git").exists()      # marketplace's own repo is not shipped
     assert json.loads(ip.read_text())["plugins"]["ts@ts"][0]["version"] == "2.6.0"
+
+
+# ── parallel check / apply ──────────────────────────────────────────────────
+
+def test_check_all_updates_runs_updaters_concurrently_in_order(monkeypatch):
+    """Updaters run at the same time (a barrier only opens when all are in
+    flight), and output keeps UPDATERS order."""
+    import threading
+    from axt.update import Updater, UpdateStatus
+    barrier = threading.Barrier(3, timeout=5)
+
+    def mk(t):
+        def check():
+            barrier.wait()
+            return [UpdateStatus(t, t, 1, "1", "1", False)]
+        return Updater(t, 1, check, None)
+    monkeypatch.setattr("axt.update.UPDATERS", [mk("a"), mk("b"), mk("c")])
+    out = axt.update.check_all_updates()
+    assert [s.item_type for s in out] == ["a", "b", "c"]
+
+
+def test_apply_updates_parallel_across_lanes_ordered_results(monkeypatch):
+    import threading
+    from axt.update import Updater, UpdateResult
+    barrier = threading.Barrier(2, timeout=5)
+
+    def apply(name, no_sync=False):
+        barrier.wait()  # both skills must be in flight together
+        return UpdateResult("skill", name, "a", "b", True, "git pull")
+    monkeypatch.setattr("axt.update.UPDATERS", [Updater("skill", 1, lambda: [], apply)])
+    seen = []
+    res = axt.update.apply_updates([("skill", "x"), ("skill", "y")],
+                                   on_result=lambda r: seen.append(r.name))
+    assert [r.name for r in res] == ["x", "y"]
+    assert sorted(seen) == ["x", "y"]
+
+
+def test_apply_updates_serializes_marketplace_lane_and_syncs_once(monkeypatch):
+    """A marketplace and its plugins share one lane: marketplace first, then
+    plugins without a redundant re-sync. Another marketplace runs alongside."""
+    import threading
+    from axt.update import Updater, UpdateResult
+    active: dict[str, int] = {}
+    lock = threading.Lock()
+    log = []
+
+    def enter(mk):
+        with lock:
+            active[mk] = active.get(mk, 0) + 1
+            assert active[mk] == 1, f"lane {mk} ran two items at once"
+
+    def leave(mk):
+        with lock:
+            active[mk] -= 1
+
+    def m_apply(name, no_sync=False):
+        enter(name); log.append(("marketplace", name, no_sync)); leave(name)
+        return UpdateResult("marketplace", name, "a", "b", True, "git pull")
+
+    def p_apply(name, no_sync=False):
+        mk = name.split("@")[1]
+        enter(mk); log.append(("plugin", name, no_sync)); leave(mk)
+        return UpdateResult("plugin", name, "1", "2", True, "reinstall")
+    monkeypatch.setattr("axt.update.UPDATERS", [
+        Updater("marketplace", 1, lambda: [], m_apply),
+        Updater("plugin", 1, lambda: [], p_apply)])
+    targets = [("plugin", "p1@mk"), ("plugin", "p2@mk"), ("marketplace", "mk"),
+               ("plugin", "q@other")]
+    res = axt.update.apply_updates(targets)
+    assert [(r.item_type, r.name) for r in res] == targets
+    mk_log = [e for e in log if e[1] in ("mk", "p1@mk", "p2@mk")]
+    assert mk_log == [("marketplace", "mk", False),
+                      ("plugin", "p1@mk", True), ("plugin", "p2@mk", True)]
+    assert ("plugin", "q@other", False) in log   # its own lane syncs itself
+
+
+def test_apply_updates_plugins_without_marketplace_target_sync_once(monkeypatch):
+    from axt.update import Updater, UpdateResult
+    calls = []
+
+    def p_apply(name, no_sync=False):
+        calls.append((name, no_sync))
+        return UpdateResult("plugin", name, "1", "2", True, "reinstall")
+    monkeypatch.setattr("axt.update.UPDATERS", [Updater("plugin", 1, lambda: [], p_apply)])
+    axt.update.apply_updates([("plugin", "a@mk"), ("plugin", "b@mk")])
+    assert calls == [("a@mk", False), ("b@mk", True)]
+
+
+def test_apply_updates_lane_crash_still_returns_every_item(monkeypatch):
+    from axt.update import Updater
+    monkeypatch.setattr("axt.update._run_lane",
+                        lambda *a: (_ for _ in ()).throw(RuntimeError("lane boom")))
+    monkeypatch.setattr("axt.update.UPDATERS", [Updater("skill", 1, lambda: [], None)])
+    res = axt.update.apply_updates([("skill", "x"), ("skill", "y")])
+    assert [r.error for r in res] == ["lane boom", "lane boom"]
+
+
+def test_git_items_in_one_repo_never_fetch_concurrently(tmp_path, monkeypatch):
+    """Two skills inside one git repo share its lock: their checks serialize."""
+    import threading
+    from pathlib import Path
+    from axt.update import UpdateStatus
+    (tmp_path / "repo" / "s1").mkdir(parents=True)
+    (tmp_path / "repo" / "s2").mkdir(parents=True)
+    monkeypatch.setattr("axt.update._find_git_root", lambda d: tmp_path / "repo")
+    inflight = {"n": 0, "max": 0}
+    lock = threading.Lock()
+
+    def status(t, n, root):
+        import time
+        with lock:
+            inflight["n"] += 1
+            inflight["max"] = max(inflight["max"], inflight["n"])
+        time.sleep(0.05)
+        with lock:
+            inflight["n"] -= 1
+        return UpdateStatus(t, n, 1, "a", "a", False)
+    monkeypatch.setattr("axt.update._git_root_status", status)
+    out = axt.update._git_items_check("skill", [("s1", str(tmp_path / "repo" / "s1")),
+                                                ("s2", str(tmp_path / "repo" / "s2"))])
+    assert [s.name for s in out] == ["s1", "s2"]
+    assert inflight["max"] == 1
+
+
+def test_git_root_fetch_reused_within_sweep(tmp_path, monkeypatch):
+    """Items of one repo fetch it once; the rest reuse that fetch."""
+    from axt.update import _git_root_status
+    monkeypatch.setattr("axt.update._GIT_ROOT_FETCHED", {})
+    calls = []
+
+    def fake_git(cmd):
+        calls.append(cmd[3])
+        return 0, "abc\n", ""
+    monkeypatch.setattr("axt.update._git", fake_git)
+    _git_root_status("skill", "s1", tmp_path)
+    _git_root_status("skill", "s2", tmp_path)
+    assert calls.count("fetch") == 1
+
+
+def test_parallel_marketplace_syncs_keep_each_last_updated(tmp_path, monkeypatch):
+    """Two syncs finishing in any order both land their lastUpdated in
+    known_marketplaces.json (each re-reads under the lock before writing)."""
+    import threading
+    import axt.core as core
+    km = tmp_path / "known_marketplaces.json"
+    for d in ("a", "b"):
+        (tmp_path / d).mkdir()
+    axt.write_json_atomic(km, {
+        n: {"source": {"source": "directory", "path": str(tmp_path / n)},
+            "installLocation": str(tmp_path / n), "lastUpdated": "old"}
+        for n in ("a", "b")})
+    barrier = threading.Barrier(2, timeout=5)
+    real_read = core._read_known
+    reads = {"n": 0}
+
+    def slow_first_reads(path):
+        data = real_read(path)
+        reads["n"] += 1
+        if reads["n"] <= 2:      # both syncs read the file before either writes
+            barrier.wait()
+        return data
+    monkeypatch.setattr(core, "_read_known", slow_first_reads)
+    ts = [threading.Thread(target=core.sync_marketplace, args=(km, n)) for n in ("a", "b")]
+    for t in ts:
+        t.start()
+    for t in ts:
+        t.join()
+    data = axt.read_json(km, fallback={})
+    assert data["a"]["lastUpdated"] != "old"
+    assert data["b"]["lastUpdated"] != "old"
