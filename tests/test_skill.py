@@ -107,14 +107,15 @@ def test_list_all_skills_no_duplicates_when_project_is_home(tmp_path: Path, monk
     """Launching from HOME makes the project `.agents` scan hit the same
     directory as the user `.agents` scan — each skill must appear once."""
     home = tmp_path / "home"
-    (home / ".claude" / "skills").mkdir(parents=True)
+    (home / ".claude" / "skills" / "cc-skill").mkdir(parents=True)
+    (home / ".claude" / "skills" / "cc-skill" / "SKILL.md").write_text("---\nname: cc-skill\n---\n")
     (home / ".agents" / "skills" / "wp-skill").mkdir(parents=True)
     monkeypatch.setattr("axt.core.HOME", home)
     monkeypatch.setattr("axt.core.PATHS", SimpleNamespace(skills=home / ".claude" / "skills"))
     monkeypatch.setattr("axt.core._active_plugins", lambda: [])
     found = axt.list_all_skills(project_dir=home)
     names = sorted(s.name for s in found)
-    assert names == ["wp-skill"]
+    assert names == ["cc-skill", "wp-skill"]
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX-only behavior")
