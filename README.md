@@ -123,6 +123,8 @@ axt update plugin foo@mk --apply   # update one plugin
 axt update claude-code --apply     # delegate to `claude update`
 ```
 
+Checks and applies run in parallel (a marketplace's sync and its plugins stay in order; items sharing one git repo take turns).
+
 Capability tiers: plugins, marketplaces, and git-backed standalone skills/commands/agents auto-apply (Tier 1 — bulk `axt update --apply` covers these); MCP servers are report-only since their version is pinned in the launch args (Tier 2 — reports `pinned @x.y.z` / `floating (@latest)` / `unpinned`); the Claude Code binary is delegated to `claude update` and only updates when explicitly targeted via `axt update claude-code --apply` (Tier 3).
 
 ## Updating

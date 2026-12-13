@@ -99,6 +99,7 @@ TUI 대시보드 실행. 최초 실행(마커 `~/.config/axt/onboarded` 부재) 
 - 인자: `[type]` (기본 `all`; `plugin` / `marketplace` / `skill` / `command` / `agent` / `mcp` / `claude-code`), `[name]` (선택, 특정 항목 지정)
 - 옵션: `--apply` (기본은 dry-run 리포트), `--yes`/`-y` (확인 프롬프트 생략), `--json` (확인 프롬프트도 생략 — non-interactive), `--no-sync` (plugin apply 시 마켓플레이스 pre-sync 생략)
 - 동작: 기본(옵션 없음) = Updatable / Up to date / Manual / Delegated 티어별 그룹 리포트 + 요약 라인. `--apply`는 Tier-1(플러그인·마켓플레이스·git-backed 스킬/명령/에이전트)만 일괄 적용하고, Claude Code 바이너리는 `axt update claude-code --apply`로 명시적으로 타깃팅했을 때만 `claude update`에 위임
+- 병렬 실행: 확인은 타입별 updater를 동시에 돌리고, git-backed 스킬·명령·에이전트의 `git fetch`도 항목별로 병렬(최대 8). 적용(`--apply`, TUI 마크 일괄 `u`)도 병렬이며 결과는 입력 순서로 출력. 같은 마켓플레이스의 sync와 그 플러그인들은 한 lane에서 순서대로(마켓플레이스 sync 1회 후 플러그인은 재sync 생략), 같은 git 저장소의 항목은 저장소별 잠금으로 직렬화, `installed_plugins.json` 쓰기는 잠금으로 보호. TUI 일괄 `u`는 항목이 끝날 때마다 상태바에 `Updated <이름> (i/N), M still updating…` 표시
 - 티어: Tier 1(자동 적용) 플러그인/마켓플레이스/git-backed 스킬·명령·에이전트, Tier 2(리포트 전용) MCP 서버(`pinned @x.y.z` / `floating (@latest)` / `unpinned`) 및 non-git 독립 항목, Tier 3(위임) Claude Code 바이너리
 
 ### 1.9 `axt usage` (5)

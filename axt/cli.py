@@ -1458,6 +1458,8 @@ def cli_update(args) -> int:
         if reply not in ("y", "yes"):
             print(_dim("Aborted."))
             return 1
+    if not args.json and len(targets) > 1:
+        print(_dim(f"Updating {len(targets)} item(s) in parallel…"))
     results = apply_updates(targets, no_sync=args.no_sync)
     # An apply that failed must not exit 0. Per-item failures still do not stop
     # the rest (bulk update keeps going), but a CI step running `axt update

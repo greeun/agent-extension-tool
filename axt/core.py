@@ -44,12 +44,13 @@ import os
 import stat
 import sys
 import tempfile
+import threading
 import uuid
 from dataclasses import dataclass, field, replace as dc_replace
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Optional, Sequence, TypeVar
 
-__version__ = "1.28.1"
+__version__ = "1.29.0"
 
 T = TypeVar("T")
 
@@ -3725,6 +3726,9 @@ def remove_marketplace(
         shutil.rmtree(install_location, ignore_errors=True)
 
 
+_KNOWN_MARKETPLACES_LOCK = threading.Lock()
+
+
 def sync_marketplace(km_path: os.PathLike[str] | str, name: str) -> SyncMarketplaceResult:
     data = _read_known(km_path)
     entry = data.get(name)
@@ -3757,8 +3761,15 @@ def sync_marketplace(km_path: os.PathLike[str] | str, name: str) -> SyncMarketpl
     else:
         raise RuntimeError(f'Cannot sync "{name}": not a git repo and not a github source')
 
-    entry["lastUpdated"] = _iso_now()
-    write_json_atomic(km_path, data)
+    # Re-read under the lock: syncs of other marketplaces run in parallel
+    # (axt update) and each rewrites this shared file; writing back the copy
+    # read before the slow git/network step would drop their lastUpdated.
+    with _KNOWN_MARKETPLACES_LOCK:
+        data = _read_known(km_path)
+        entry = data.get(name)
+        if isinstance(entry, dict):
+            entry["lastUpdated"] = _iso_now()
+            write_json_atomic(km_path, data)
     return SyncMarketplaceResult(before=before, after=after, updated=before != after)
 
 
