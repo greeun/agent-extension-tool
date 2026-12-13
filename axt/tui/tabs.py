@@ -668,6 +668,10 @@ def _vault_apply_pending(state: TuiState) -> str:
         except (OSError, ValueError, FileExistsError):
             errors += 1
         state.vault_pending_global.discard(name)
+    # The apply consumes the Space marks (like Extensions' bulk p/g and `U`).
+    # Left in place, the next `p`/`g` would take the bulk branch and flip the
+    # already-applied items back instead of toggling only the focused row.
+    state.vault_marked.clear()
     _vault_load(state)
     if applied:
         _invalidate_context(state)

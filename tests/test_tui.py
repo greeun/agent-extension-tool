@@ -1771,6 +1771,51 @@ def test_apply_pending_project_unlink_removes_from_used_index(tmp_path, monkeypa
     assert all(p.path != str(proj) for p in projects)
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="vault linking unsupported on Windows")
+def test_vault_marks_cleared_after_apply_so_next_toggle_touches_only_selection(
+        tmp_path, monkeypatch):
+    """Space-mark A,B → p → Enter links A,B. The marks must be consumed by the
+    apply: otherwise the next `p` on C hits the bulk branch, re-toggles A,B
+    (unlinking them) and leaves C untouched."""
+    for name in ("alpha", "beta", "gamma"):
+        _seed_vault_skill(tmp_path, name)
+    monkeypatch.setattr("axt.PATHS", axt.Paths(
+        vault=tmp_path / "vault",
+        installed_plugins=tmp_path / "ip.json",
+        claude_dir=tmp_path / "claude",
+    ))
+    monkeypatch.setattr("axt.tui.tabs.HOME", tmp_path / "home")
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    monkeypatch.chdir(proj)
+
+    state = axt.TuiState()
+    state.stdscr_callbacks = {"stdscr": None}
+    axt._vault_load(state)
+
+    def _linked() -> set[str]:
+        return {i.name for i in state.vault_items if i.is_linked}
+
+    def _focus(name: str) -> None:
+        names = [i.name for i in axt._vault_filtered(state)]
+        state.vault_selected = names.index(name)
+
+    _focus("alpha")
+    axt.handle_vault_input(state, ord(" "))
+    _focus("beta")
+    axt.handle_vault_input(state, ord(" "))
+    axt.handle_vault_input(state, ord("p"))
+    axt.handle_vault_input(state, ord("\n"))
+    assert _linked() == {"alpha", "beta"}
+    assert state.vault_marked == set()
+
+    _focus("gamma")
+    axt.handle_vault_input(state, ord("p"))
+    assert state.vault_pending_project == {"gamma"}
+    axt.handle_vault_input(state, ord("\n"))
+    assert _linked() == {"alpha", "beta", "gamma"}
+
+
 # ─── Vault `G` — global + .agents mirror toggle ──────────────────────────────
 
 
