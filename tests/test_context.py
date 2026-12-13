@@ -1129,3 +1129,17 @@ def test_analyze_context_window_follows_the_model(tmp_path: Path, monkeypatch):
     assert unknown.cost_impact.monthly_cost == 0.0
     # Same disk state → same token total regardless of the pricing model.
     assert unknown.total_tokens == haiku.total_tokens
+
+
+def test_collect_context_counts_home_files_once_when_project_is_home(tmp_path: Path, monkeypatch):
+    home = tmp_path / "home"
+    (home / ".claude").mkdir(parents=True)
+    (home / ".claude" / "CLAUDE.md").write_text("User guidance.")
+    (home / ".claude" / "settings.json").write_text("{}")
+    monkeypatch.setattr("axt.get_claude_version", lambda: "0.0.0")
+    monkeypatch.setattr("axt.get_git_status", lambda _: "")
+    sources = axt.collect_context_sources(
+        home_dir=home, project_dir=home, installed_plugins_path=tmp_path / "ip.json",
+    )
+    paths = [s.path for s in sources if s.category in ("claude-md", "settings")]
+    assert len(paths) == len(set(paths)) == 2

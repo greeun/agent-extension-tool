@@ -397,3 +397,13 @@ def test_list_hooks_surfaces_disabled_flag(tmp_path: Path):
     assert len(hooks) == 1
     assert hooks[0].disabled is True
     assert hooks[0].command == "off-cmd"
+
+
+def test_list_hooks_once_when_project_is_home(tmp_path: Path):
+    """From HOME, `<cwd>/.claude/settings.json` is the user settings file."""
+    home = tmp_path / "home"
+    (home / ".claude").mkdir(parents=True)
+    user_path = home / ".claude" / "settings.json"
+    user_path.write_text(json.dumps({"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "u"}]}]}}))
+    hooks = axt.list_hooks(user_settings_path=user_path, project_dir=home)
+    assert [(h.source, h.command) for h in hooks] == [("user", "u")]

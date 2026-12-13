@@ -361,3 +361,20 @@ def test_agent_and_command_detail_show_model_tools_and_usage(tmp_path):
     c.write_text("---\ndescription: d\nargument-hint: <file>\n---\nbody")
     cmd = axt._make_command("c", "user", str(c), None, "d", c.read_text(), "")
     assert ("Usage", "/c <file>") in tabs._command_detail_fields(cmd)[1]
+
+
+def test_list_commands_and_agents_once_when_project_is_home(tmp_path: Path, monkeypatch):
+    """Launching axt from HOME makes `<cwd>/.claude/commands` the user dir:
+    each command/agent must be listed once, as "user"."""
+    home = tmp_path / "home"
+    monkeypatch.setattr("axt.PATHS", axt.Paths(
+        claude_dir=home / ".claude",
+        settings=home / ".claude" / "settings.json",
+        installed_plugins=home / ".claude" / "installed_plugins.json",
+    ))
+    _write_md(home / ".claude" / "commands" / "rl.md", "# rl\n")
+    _write_md(home / ".claude" / "agents" / "helper.md", "# helper\n")
+    cmds = axt.list_commands(project_dir=home)
+    assert [(c.source, c.name) for c in cmds] == [("user", "rl")]
+    agents = axt.list_all_agents(project_dir=home, include_agents_dir=False)
+    assert [(a.source, a.name) for a in agents] == [("user", "helper")]
