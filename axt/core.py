@@ -1317,6 +1317,16 @@ def _is_home_dot_agents(dot_agents_dir: Path) -> bool:
         return False
 
 
+def _same_path(a: os.PathLike[str] | str, b: os.PathLike[str] | str) -> bool:
+    """True when two paths name the same file or dir. Launching axt from HOME
+    makes each project-scope path (`<cwd>/.claude/...`) the user-scope one, and
+    scanning both would list every item twice."""
+    try:
+        return Path(a).resolve() == Path(b).resolve()
+    except OSError:
+        return False
+
+
 def list_all_skills(*, project_dir: Optional[os.PathLike[str] | str] = None,
                      include_agents_dir: bool = True) -> list[SkillInfo]:
     """User (~/.claude/skills + ~/.agents) + project + enabled-plugin skills.
@@ -1339,7 +1349,9 @@ def list_all_skills(*, project_dir: Optional[os.PathLike[str] | str] = None,
         agents_rows += _scan_dot_agents_skills(HOME / ".agents", "user")
         out += agents_rows
     if project_dir:
-        out += _scan_skills_dir(Path(project_dir) / ".claude" / "skills", "project")
+        proj_skills = Path(project_dir) / ".claude" / "skills"
+        if not _same_path(proj_skills, PATHS.skills):
+            out += _scan_skills_dir(proj_skills, "project")
     if include_agents_dir:
         # `.agents` next to the project, defaulting to cwd when project_dir missing.
         proj_agents = Path(project_dir or os.getcwd()) / ".agents"
@@ -1558,8 +1570,9 @@ def _make_command(name, source, path, plugin, description, raw, version):
 def list_commands(*, project_dir: Optional[os.PathLike[str] | str] = None) -> list[CommandInfo]:
     out: list[CommandInfo] = []
     out += _scan_md_dir(PATHS.claude_dir / "commands", "user", factory=_make_command)
-    if project_dir:
-        out += _scan_md_dir(Path(project_dir) / ".claude" / "commands", "project", factory=_make_command)
+    proj_commands = Path(project_dir) / ".claude" / "commands" if project_dir else None
+    if proj_commands and not _same_path(proj_commands, PATHS.claude_dir / "commands"):
+        out += _scan_md_dir(proj_commands, "project", factory=_make_command)
     for p in _active_plugins():
         out += _scan_md_dir(Path(p.install_path) / "commands", "plugin", p.name,
                              factory=_make_command, plugin_version=p.version or "")
@@ -1602,8 +1615,9 @@ def list_all_agents(*, project_dir: Optional[os.PathLike[str] | str] = None,
     out += _scan_md_dir(PATHS.claude_dir / "agents", "user", factory=_make_agent)
     if include_agents_dir:
         out += _scan_md_dir(HOME / ".agents", "user", factory=_make_agent)
-    if project_dir:
-        out += _scan_md_dir(Path(project_dir) / ".claude" / "agents", "project", factory=_make_agent)
+    proj_agents_md = Path(project_dir) / ".claude" / "agents" if project_dir else None
+    if proj_agents_md and not _same_path(proj_agents_md, PATHS.claude_dir / "agents"):
+        out += _scan_md_dir(proj_agents_md, "project", factory=_make_agent)
     if include_agents_dir:
         proj_agents = Path(project_dir or os.getcwd()) / ".agents"
         if not _is_home_dot_agents(proj_agents):
@@ -1780,7 +1794,7 @@ def list_hooks(
 
     if project_dir:
         proj_path = Path(project_dir) / ".claude" / "settings.json"
-        if proj_path.exists():
+        if proj_path.exists() and not _same_path(proj_path, user_settings_path):
             data = read_json(proj_path, fallback={})
             if isinstance(data, dict):
                 out += _extract_hooks(data, "project", str(proj_path))
@@ -5488,7 +5502,12 @@ def collect_context_sources(
         ("CLAUDE.md (project/.claude)", proj / ".claude" / "CLAUDE.md", "project"),
         ("CLAUDE.local.md (local)", proj / "CLAUDE.local.md", "project"),
     ]
+    # From HOME, the project candidates are the global files again: count once.
+    seen_ctx_files: set[str] = set()
     for name, p, scope in candidates_claude_md:
+        if _realpath(p) in seen_ctx_files:
+            continue
+        seen_ctx_files.add(_realpath(p))
         content = _safe_read_text(p)
         if content is not None:
             sources.append(_make_src(name, "claude-md", str(p), content, actionable=True, scope=scope))
@@ -5503,6 +5522,9 @@ def collect_context_sources(
         ("settings.local.json (project)", proj / ".claude" / "settings.local.json", "project"),
     ]
     for name, p, scope in candidates_settings:
+        if _realpath(p) in seen_ctx_files:
+            continue
+        seen_ctx_files.add(_realpath(p))
         content = _safe_read_text(p)
         if content is not None:
             sources.append(_make_src(name, "settings", str(p), content, actionable=True, scope=scope))
