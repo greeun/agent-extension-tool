@@ -277,6 +277,25 @@ def test_vault_finds_skills_where_the_plugin_manifest_points(tmp_path: Path, mon
     assert [s.path for s in axt.list_vault_only_items("skills", [])] == [str(inner)]
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="vault rejects Windows")
+def test_manifest_declared_skill_links_and_unlinks(tmp_path: Path):
+    vault = tmp_path / "vault"
+    repo = vault / "skills" / "pro-max-skill"
+    inner = _skill_dir(repo / ".claude" / "skills" / "pro-max", "pro-max")
+    _declare_skills(repo, "./.claude/skills/")
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    (item,) = axt.list_vault_items_with_project_state(vault, proj)
+    assert item.is_linked is False
+    axt.link_to_project(proj, item)
+    link = proj / ".claude" / "skills" / "pro-max"
+    assert link.resolve() == inner.resolve()
+    (item,) = axt.list_vault_items_with_project_state(vault, proj)
+    assert item.is_linked is True
+    axt.unlink_from_project(proj, item)
+    assert not link.is_symlink() and inner.is_dir()
+
+
 def test_vault_manifest_skills_list_form_dedupes_and_stays_in_repo(tmp_path: Path):
     vault = tmp_path / "vault"
     repo = vault / "skills" / "bundle"
