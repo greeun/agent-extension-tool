@@ -255,6 +255,40 @@ def test_list_vault_items_nested_scan_skips_root_skills_and_name_clashes(tmp_pat
     assert {i.name: i.path for i in items}["alpha"] == str(vault / "skills" / "alpha")
 
 
+def _declare_skills(repo: Path, skills) -> None:
+    (repo / ".claude-plugin").mkdir(parents=True, exist_ok=True)
+    (repo / ".claude-plugin" / "plugin.json").write_text(
+        json.dumps({"name": repo.name, "skills": skills}))
+
+
+def test_vault_finds_skills_where_the_plugin_manifest_points(tmp_path: Path, monkeypatch):
+    """A clone keeping skills outside `skills/` lists them when plugin.json
+    declares the folder; an undeclared `.claude/skills` stays out."""
+    import dataclasses
+    vault = tmp_path / "vault"
+    repo = vault / "skills" / "pro-max-skill"
+    inner = _skill_dir(repo / ".claude" / "skills" / "pro-max", "pro-max")
+    _skill_dir(vault / "skills" / "other" / ".claude" / "skills" / "dev-only", "dev-only")
+    assert axt.list_vault_items(vault) == []
+    _declare_skills(repo, "./.claude/skills/")
+    assert [(i.name, i.path) for i in axt.list_vault_items(vault)] == [("pro-max", str(inner))]
+    assert axt.vault_skill_path(vault, "pro-max") == inner
+    monkeypatch.setattr("axt.PATHS", dataclasses.replace(axt.PATHS, vault=vault))
+    assert [s.path for s in axt.list_vault_only_items("skills", [])] == [str(inner)]
+
+
+def test_vault_manifest_skills_list_form_dedupes_and_stays_in_repo(tmp_path: Path):
+    vault = tmp_path / "vault"
+    repo = vault / "skills" / "bundle"
+    alpha = _skill_dir(repo / "skills" / "alpha", "alpha")
+    beta = _skill_dir(repo / "extra" / "beta", "beta")
+    outside = _skill_dir(tmp_path / "outside" / "evil", "evil")
+    (repo / "escape").symlink_to(outside.parent)
+    _declare_skills(repo, ["./skills/alpha", "./extra/beta", "../../../outside",
+                           str(outside), "./escape", "./missing", 7, ""])
+    assert [i.path for i in axt.list_vault_items(vault)] == [str(alpha), str(beta)]
+
+
 def test_list_vault_only_items_includes_nested_skills(tmp_path: Path, monkeypatch):
     import dataclasses
     vault = tmp_path / "vault"
