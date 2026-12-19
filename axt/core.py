@@ -50,7 +50,7 @@ from dataclasses import dataclass, field, replace as dc_replace
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Optional, Sequence, TypeVar
 
-__version__ = "1.29.0"
+__version__ = "1.30.0"
 
 T = TypeVar("T")
 
@@ -2536,13 +2536,39 @@ def _entry_is_item(entry: Path, item_type: str) -> bool:
     return _path_is_file(entry) and entry.suffix == ".md"
 
 
+def _manifest_skill_candidates(repo: Path) -> list[Path]:
+    """Dirs that may be skills under the paths `repo`'s plugin manifest lists
+    in `skills` (a string or a list of strings).
+
+    Each declared path is either a skill dir itself or a folder of them. Paths
+    that leave the repo (absolute, `..`, or through a symlink) are ignored:
+    the manifest is third-party content."""
+    declared = _read_plugin_manifest(repo).get("skills")
+    if isinstance(declared, str):
+        declared = [declared]
+    if not isinstance(declared, list):
+        return []
+    out: list[Path] = []
+    for rel in declared:
+        if not isinstance(rel, str) or not rel:
+            continue
+        path = Path(os.path.normpath(repo / rel))
+        try:
+            path.resolve().relative_to(repo.resolve())
+        except (OSError, RuntimeError, ValueError):
+            continue
+        out += [path] if _entry_is_item(path, "skill") else _iter_item_entries(path)
+    return out
+
+
 def _vault_skill_entries(skills_dir: Path) -> list[Path]:
     """Skill dirs stored in the vault skills dir, sorted by name.
 
     Besides `<skills_dir>/<name>/SKILL.md`, a whole-repo clone kept for
     `git pull` updates (e.g. heydamir/unslop) carries its skills one level
-    down as `<repo>/skills/<name>/SKILL.md`; those inner dirs count too when
-    the repo root is not itself a skill. A top-level skill always wins a name
+    down as `<repo>/skills/<name>/SKILL.md`, or wherever its plugin manifest's
+    `skills` field points (ui-ux-pro-max-skill: `./.claude/skills/`); those
+    inner dirs count too when the repo root is not itself a skill. A top-level skill always wins a name
     clash, then the first nested one in sorted order — links are keyed by
     name, so one name must map to one path."""
     entries = _iter_item_entries(skills_dir)
@@ -2552,7 +2578,7 @@ def _vault_skill_entries(skills_dir: Path) -> list[Path]:
     for repo in entries:
         if _entry_is_item(repo, "skill") or not _path_is_dir(repo):
             continue
-        for child in _iter_item_entries(repo / "skills"):
+        for child in _iter_item_entries(repo / "skills") + _manifest_skill_candidates(repo):
             if child.name not in taken and _entry_is_item(child, "skill"):
                 taken.add(child.name)
                 nested.append(child)
