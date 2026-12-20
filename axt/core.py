@@ -2543,7 +2543,10 @@ def _manifest_skill_candidates(repo: Path) -> list[Path]:
     Each declared path is either a skill dir itself or a folder of them. Paths
     that leave the repo (absolute, `..`, or through a symlink) are ignored:
     the manifest is third-party content."""
-    declared = _read_plugin_manifest(repo).get("skills")
+    try:
+        declared = _read_plugin_manifest(repo).get("skills")
+    except OSError:  # unreadable repo: skip it, never hide its siblings
+        return []
     if isinstance(declared, str):
         declared = [declared]
     if not isinstance(declared, list):
