@@ -2603,8 +2603,11 @@ def _ensure_project_loaded(state: TuiState) -> None:
 
 
 def _project_item_detail_fields(item) -> list[tuple[str, str]]:
-    """(label, value) pairs for the focused Project item's detail panel."""
-    preview = "\n".join(item.content.splitlines()[:12]) if item.content else ""
+    """(label, value) pairs for the focused Project item's detail panel.
+
+    The content is uncapped: the panel is focusable/scrollable (Enter → j/k),
+    so every line is reachable."""
+    preview = "\n".join(item.content.splitlines()) if item.content else ""
     fields: list[tuple[str, str]] = [
         ("Category", CATEGORY_LABELS.get(item.category, item.category)),
         ("Scope", "project" if getattr(item, "scope", "global") == "project" else "global"),

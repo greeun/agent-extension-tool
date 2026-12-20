@@ -9432,6 +9432,29 @@ def test_project_enter_focuses_detail_panel():
     assert "Detail focused" in msg
 
 
+def test_project_detail_preview_scrolls_to_the_last_line(monkeypatch, tmp_path):
+    """The Project detail panel holds the whole content, not its first lines:
+    scrolling to the bottom reaches the file's last line."""
+    monkeypatch.chdir(tmp_path)
+    content = "\n".join(f"line-{i:03d}" for i in range(200))
+    item = _project_source("X", path="/p/X.md", content=content)
+    assert dict(axt._project_item_detail_fields(item))["Preview"] == content
+
+    state = axt.TuiState()
+    state.context_sub_tab = "project"
+    state.context_analysis = _seed_context_analysis_with_sources()
+    state.project_items = [item]
+    state.context_detail_focused = True
+    for _ in range(30):
+        axt.handle_context_input(state, curses.KEY_NPAGE)
+    scr = _make_stdscr(rows=40, cols=140)
+    axt.render_context_tab(scr, state, y0=3, h=30, w=140)
+    drawn = " ".join(str(c) for c in scr.mock_calls)
+    assert "line-199" in drawn
+    assert "line-000" not in drawn
+    assert state.context_detail_scroll < 300  # clamped at the last line
+
+
 def test_project_enter_on_empty_list_is_noop():
     state = axt.TuiState()
     state.project_items = []
