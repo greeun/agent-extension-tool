@@ -296,6 +296,21 @@ def test_manifest_declared_skill_links_and_unlinks(tmp_path: Path):
     assert not link.is_symlink() and inner.is_dir()
 
 
+@pytest.mark.skipif(sys.platform == "win32" or getattr(os, "geteuid", lambda: 1)() == 0,
+                    reason="needs enforced POSIX permissions")
+def test_vault_unreadable_manifest_does_not_hide_siblings(tmp_path: Path):
+    vault = tmp_path / "vault"
+    _skill_dir(vault / "skills" / "alpha", "alpha")
+    repo = vault / "skills" / "bundle"
+    _declare_skills(repo, "./extra")
+    manifest = repo / ".claude-plugin" / "plugin.json"
+    manifest.chmod(0)
+    try:
+        assert [i.name for i in axt.list_vault_items(vault)] == ["alpha"]
+    finally:
+        manifest.chmod(0o644)
+
+
 def test_vault_manifest_skills_list_form_dedupes_and_stays_in_repo(tmp_path: Path):
     vault = tmp_path / "vault"
     repo = vault / "skills" / "bundle"
