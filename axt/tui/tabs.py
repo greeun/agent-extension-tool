@@ -2243,47 +2243,6 @@ def _render_context_sources_table(stdscr, state: TuiState, y0: int, h: int, w: i
                  show_header=True)
 
 
-def _project_item_detail_fields(item) -> list[tuple[str, str]]:
-    """(label, value) pairs for the focused Project files item's detail panel."""
-    preview = "\n".join(item.content.splitlines()[:12]) if item.content else ""
-    return [
-        ("Source", item.source),
-        ("Lines", str(item.lines)),
-        ("Tokens", f"{format_tokens(item.estimated_tokens)} ({item.percentage:.1f}%)"),
-        ("Path", item.path),
-        ("Preview", preview or "—"),
-    ]
-
-
-def _render_project_files_table(stdscr, state: TuiState, y0: int, h: int, w: int,
-                                focused: bool = False) -> None:
-    """Render the per-project context file list (CLAUDE.md, settings, memory…)
-    as a full-width table. Detail goes to the shared bottom panel."""
-    _ensure_project_loaded(state)
-    items = state.project_items or []
-    render_section_header(stdscr, y0, w,
-        f"Project files — {Path.cwd().name}  ({len(items)} files)")
-    body_y, body_h = y0 + 1, max(1, h - 1)
-    if not items:
-        safe_addnstr(stdscr, body_y, 2, "No project context files found.", w - 4, CP_DIM())
-        return
-    state.project_selected = max(0, min(state.project_selected, len(items) - 1))
-    columns = [
-        TableColumn("name", "Name", max(20, w - 44)),
-        TableColumn("source", "Source", 8),
-        TableColumn("lines", "Lines", 6),
-        TableColumn("tokens", "Tokens", 10),
-        TableColumn("pct", "%", 8),
-    ]
-    rows_data = [{
-        "name": i.name, "source": i.source, "lines": str(i.lines),
-        "tokens": format_tokens(i.estimated_tokens), "pct": f"{i.percentage:.1f}%",
-    } for i in items]
-    render_table(stdscr, body_y, 0, body_h, w, columns, rows_data,
-                 selected=(state.project_selected if focused else -1),
-                 show_header=True)
-
-
 def _context_detail_for(state: TuiState, analysis: ContextAnalysis,
                         rows: list) -> tuple[str, list[tuple[str, str]]]:
     """(title, fields) for the shared bottom detail panel — reflects the active
