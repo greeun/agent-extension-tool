@@ -189,7 +189,11 @@ Usage
   /             Search the report (type → Enter jumps to the first match;
                 matches highlighted, Esc clears)
   n / N         Next / previous match
-  r             Reload usage data
+  s / S         Devices table: next sort column (cost→device→tokens→
+                sessions→msgs) / flip ▲▼. Rows come from config `devices`;
+                each session counts for the device that ran it (asked over
+                SSH). "unknown" and unreachable rows always sort last
+  r             Reload usage data (and re-fetch devices)
 
 linked vs enabled (activation mechanism)
   skill / command / agent → "linked"   = SYMLINK at .claude/<type>s/<name>
@@ -283,6 +287,9 @@ def _usage_shortcuts(state: TuiState) -> str:
     parts = ["1-3:tab", "j/k:nav"]
     if state.usage_search:
         parts.append("n/N:match  Esc:clear search")
+    cfg = state.usage_config
+    if cfg is not None and cfg.devices:
+        parts.append(f"s/S:devices sort({usage_device_sort_label(state)})")
     parts += ["/:search", "r:refresh", "?:help", "q:quit"]
     return "  ".join(parts)
 
@@ -507,7 +514,7 @@ def _has_background_work(state: TuiState) -> bool:
       - A status message is shown and waiting to auto-clear so the
         bottom-bar shortcut hints can come back.
     """
-    if state.usage_loading:
+    if state.usage_loading or state.usage_devices_loading:
         return True
     if state.vault_scan_loading:
         return True

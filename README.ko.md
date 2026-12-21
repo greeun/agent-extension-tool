@@ -90,6 +90,7 @@ axt mcp list
 axt hook list
 axt market list
 axt usage today
+axt usage devices --sort device   # 장비별 이번 달 사용량 (config `devices`, SSH)
 axt vault list
 axt context
 
