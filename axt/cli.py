@@ -1177,13 +1177,23 @@ def cli_usage_month(args) -> int:
 
 
 def cli_usage_sessions(args) -> int:
-    """IDs of the sessions that ran on this machine — what `axt usage devices`
-    asks each remote device for over SSH. Keep the JSON keys stable."""
-    ids = sorted(local_session_ids())
+    """Sessions that ran on this machine and their usage in the window — what
+    `axt usage devices` asks each remote device for over SSH. Keep the JSON
+    keys stable."""
+    config = load_config(AXT_CONFIG_PATH)
+    tz = args.timezone or config.timezone
+    until = _today_in_tz(tz)
+    since, until = _usage_window(args, since=until[:8] + "01", until=until)
+    ids = local_session_ids()
+    entries = load_unified_usage(claude_projects_dir=PATHS.projects, since=since, until=until)
+    usage = session_usage(entries, ids)
     if args.json:
-        print(json.dumps({"device": local_device_name(), "sessionIds": ids}))
+        print(json.dumps({"device": local_device_name(), "since": since, "until": until,
+                          "sessionIds": sorted(ids), "usage": usage}))
         return 0
-    print(f"{local_device_name()}: {len(ids)} sessions ran on this machine")
+    cost = sum(u["costUsd"] for u in usage.values())
+    print(f"{local_device_name()}: {len(ids)} sessions ran on this machine; "
+          f"{len(usage)} in {since} ~ {until} (${cost:.2f})")
     return 0
 
 
@@ -1197,7 +1207,7 @@ def cli_usage_devices(args) -> int:
     until = _today_in_tz(tz)
     since, until = _usage_window(args, since=until[:8] + "01", until=until)
     entries = load_unified_usage(claude_projects_dir=PATHS.projects, since=since, until=until)
-    rows = collect_device_usage(config.devices, entries=entries)
+    rows = collect_device_usage(config.devices, entries=entries, since=since, until=until)
     rows = sort_device_usage(rows, args.sort, True if args.desc else (False if args.asc else None))
     if args.json:
         print(json.dumps([
@@ -1831,8 +1841,16 @@ def build_parser() -> argparse.ArgumentParser:
         ("month", "Monthly usage summary", cli_usage_month),
     ):
         p = usg_sub.add_parser(action, help=help_text); _add_usage_filter_args(p); p.set_defaults(func=fn)
-    p = usg_sub.add_parser("sessions", help="List the session IDs that ran on this machine"); p.add_argument("--json", action="store_true", help="Output JSON"); p.set_defaults(func=cli_usage_sessions)
-    p = usg_sub.add_parser("devices", help="This month's usage per configured device (SSH)"); _add_usage_filter_args(p)
+    for action, help_text, fn in (
+        ("sessions", "Sessions that ran on this machine, with their usage (this month)", cli_usage_sessions),
+        ("devices", "This month's usage per configured device (SSH)", cli_usage_devices),
+    ):
+        p = usg_sub.add_parser(action, help=help_text)
+        p.add_argument("--since", help="Start date (YYYY-MM-DD or YYYYMMDD)")
+        p.add_argument("--until", help="End date (YYYY-MM-DD or YYYYMMDD)")
+        p.add_argument("--timezone", help="Timezone for the month window")
+        p.add_argument("--json", action="store_true", help="Output JSON")
+        p.set_defaults(func=fn)
     p.add_argument("--sort", choices=[c[0] for c in DEVICE_SORT_COLUMNS], default=DEVICE_SORT_COLUMNS[0][0], help="Sort column (default: cost)")
     g = p.add_mutually_exclusive_group(); g.add_argument("--asc", action="store_true", help="Ascending"); g.add_argument("--desc", action="store_true", help="Descending")
     p.set_defaults(func=cli_usage_devices)

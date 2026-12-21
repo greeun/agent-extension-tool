@@ -1564,7 +1564,7 @@ def _kick_usage_reload(state: TuiState) -> None:
             state.usage_entries = entries
             state.usage_load_failed = ""
             if config.devices:
-                _kick_device_reload(state, config, entries)
+                _kick_device_reload(state, config, entries, month_start)
             if state.status == "Loading Claude usage…":
                 set_status(state, "")
         except Exception as exc:  # noqa: BLE001 — same reason as the vault scan
@@ -1580,7 +1580,7 @@ def _kick_usage_reload(state: TuiState) -> None:
     t.start()
 
 
-def _kick_device_reload(state: TuiState, config: Any, entries: list) -> None:
+def _kick_device_reload(state: TuiState, config: Any, entries: list, since: str) -> None:
     """Fetch the Devices table in its own thread (remotes answer over SSH and
     can take seconds; the local summary must not wait on them). Previously
     fetched rows stay visible while the refresh runs."""
@@ -1590,7 +1590,9 @@ def _kick_device_reload(state: TuiState, config: Any, entries: list) -> None:
 
     def _worker() -> None:
         try:
-            state.usage_devices = collect_device_usage(config.devices, entries=entries)
+            state.usage_devices = collect_device_usage(
+                config.devices, entries=entries,
+                since=since, until=_today_in_tz(config.timezone))
         except Exception as exc:  # noqa: BLE001 — never take the Usage tab down
             state.usage_devices = [DeviceUsage(name="(devices)", status="error",
                                                error=str(exc) or exc.__class__.__name__)]

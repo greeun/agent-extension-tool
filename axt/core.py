@@ -5231,55 +5231,86 @@ def local_session_ids(claude_dir: Optional[Path] = None) -> set[str]:
     return ids
 
 
-def summarize_device_usage(name: str, entries: Sequence[Any], *,
-                           is_local: bool = False) -> DeviceUsage:
-    """Roll unified usage entries up into one Devices-table row."""
-    cost = 0.0
+_SESSION_USAGE_KEYS = ("messages", "inputTokens", "outputTokens",
+                       "cacheCreationTokens", "cacheReadTokens", "costUsd")
+
+
+def session_usage(entries: Sequence[Any], session_ids: Optional[set[str]] = None
+                  ) -> dict[str, dict[str, float]]:
+    """Per-session totals of `entries` (only `session_ids`, when given).
+
+    This is what a device reports about itself: each machine sums its own
+    sessions from its own transcripts, so a machine whose ~/.claude/projects
+    is NOT shared is still counted correctly.
+    """
+    out: dict[str, dict[str, float]] = {}
     for e in entries:
-        cost += calculate_cost(
+        if session_ids is not None and e.session_id not in session_ids:
+            continue
+        u = out.setdefault(e.session_id, dict.fromkeys(_SESSION_USAGE_KEYS, 0))
+        u["messages"] += 1
+        u["inputTokens"] += e.input_tokens
+        u["outputTokens"] += e.output_tokens
+        u["cacheCreationTokens"] += e.cache_write_tokens
+        u["cacheReadTokens"] += e.cache_read_tokens
+        u["costUsd"] += calculate_cost(
             TokenUsage(e.input_tokens, e.output_tokens,
                        e.cache_write_tokens, e.cache_read_tokens),
             e.model,
         )
+    return out
+
+
+def _device_row(name: str, per_session: Sequence[dict[str, float]], *,
+                is_local: bool = False) -> DeviceUsage:
+    def total(key: str) -> float:
+        return sum(float(u.get(key, 0) or 0) for u in per_session)
     return DeviceUsage(
         name=name,
-        sessions=len({e.session_id for e in entries}),
-        messages=len(entries),
-        input_tokens=sum(e.input_tokens for e in entries),
-        output_tokens=sum(e.output_tokens for e in entries),
-        cache_write_tokens=sum(e.cache_write_tokens for e in entries),
-        cache_read_tokens=sum(e.cache_read_tokens for e in entries),
-        cost_usd=cost,
+        sessions=len(per_session),
+        messages=int(total("messages")),
+        input_tokens=int(total("inputTokens")),
+        output_tokens=int(total("outputTokens")),
+        cache_write_tokens=int(total("cacheCreationTokens")),
+        cache_read_tokens=int(total("cacheReadTokens")),
+        cost_usd=total("costUsd"),
         is_local=is_local,
     )
 
 
 @dataclass(frozen=True)
 class DeviceSessions:
-    """One device's answer to "which sessions ran on you?"."""
+    """One device's answer: which sessions ran on it, and their usage."""
     name: str
     status: str = "ok"  # ok | unreachable | outdated | error
     session_ids: frozenset[str] = frozenset()
+    usage: dict[str, dict[str, float]] = field(default_factory=dict)
     error: str = ""
 
 
 def device_sessions_from_json(name: str, data: Any) -> DeviceSessions:
     """Parse an `axt usage sessions --json` payload; malformed → "outdated"."""
     ids = data.get("sessionIds") if isinstance(data, dict) else None
-    if not isinstance(ids, list):
+    usage = data.get("usage") if isinstance(data, dict) else None
+    if not isinstance(ids, list) or not isinstance(usage, dict):
         return DeviceSessions(name=name, status="outdated",
                               error="remote axt has no `usage sessions --json`")
-    return DeviceSessions(name=name, session_ids=frozenset(i for i in ids if isinstance(i, str)))
+    clean = {sid: u for sid, u in usage.items()
+             if isinstance(sid, str) and isinstance(u, dict)}
+    return DeviceSessions(name=name, session_ids=frozenset(i for i in ids if isinstance(i, str)),
+                          usage=clean)
 
 
-def fetch_remote_session_ids(device: DeviceConfig, *,
+def fetch_remote_session_ids(device: DeviceConfig, *, since: str, until: str,
                              timeout: float = DEVICE_FETCH_TIMEOUT_S) -> DeviceSessions:
-    """Ask `device` over SSH which sessions ran on it.
+    """Ask `device` over SSH which sessions ran on it and what they used.
 
     BatchMode keeps SSH from ever prompting (the TUI owns the terminal);
     exit 255 is SSH's own failure, so it reads as "unreachable".
     """
-    remote = 'PATH="$HOME/.local/bin:$PATH" axt usage sessions --json'
+    import shlex
+    remote = ('PATH="$HOME/.local/bin:$PATH" axt usage sessions --json'
+              f" --since {shlex.quote(since)} --until {shlex.quote(until)}")
     cmd = ["ssh", "-o", "BatchMode=yes",
            "-o", f"ConnectTimeout={DEVICE_SSH_CONNECT_TIMEOUT_S}",
            device.ssh or device.name, remote]
@@ -5338,16 +5369,19 @@ def sort_device_usage(rows: Sequence[DeviceUsage], column: str,
 
 
 def collect_device_usage(devices: Sequence[DeviceConfig], *, entries: Sequence[Any],
+                         since: str, until: str,
                          local_name: Optional[str] = None,
                          local_ids: Optional[set[str]] = None,
                          fetch: Optional[Callable[..., DeviceSessions]] = None) -> list[DeviceUsage]:
-    """Attribute the (shared) usage `entries` to devices, one row each.
+    """One row per device, each session counted once, for the device that ran it.
 
-    Rows follow config order; this machine is answered from disk (never SSH
-    to self) and is prepended when the config does not list it. A session
-    claimed by several devices (resumed elsewhere) goes to the first claimant
-    in that order. Entries no reachable device claims form a trailing
-    "unknown" row; a device that could not answer keeps a status-only row.
+    `entries` are this machine's transcripts for the window (possibly synced
+    from others). Every device reports its own sessions' usage, read from
+    its own transcripts — remotes over SSH, this machine from disk (never SSH
+    to self, prepended when the config does not list it). A session claimed
+    by several devices (resumed elsewhere) counts for the first claimant in
+    row order. Entries no reachable device claims form a trailing "unknown"
+    row; a device that could not answer keeps a status-only row.
     """
     from concurrent.futures import ThreadPoolExecutor
     local_name = local_name or local_device_name()
@@ -5355,39 +5389,36 @@ def collect_device_usage(devices: Sequence[DeviceConfig], *, entries: Sequence[A
     order = [d.name for d in devices]
     if local_name not in order:
         order.insert(0, local_name)
+    ids = set(local_ids if local_ids is not None else local_session_ids())
     answers: dict[str, DeviceSessions] = {
-        local_name: DeviceSessions(
-            name=local_name,
-            session_ids=frozenset(local_ids if local_ids is not None else local_session_ids())),
+        local_name: DeviceSessions(name=local_name, session_ids=frozenset(ids),
+                                   usage=session_usage(entries, ids)),
     }
     remotes = [d for d in devices if d.name != local_name]
     if remotes:
         with ThreadPoolExecutor(max_workers=min(8, len(remotes))) as pool:
-            futs = {d.name: pool.submit(fetch, d) for d in remotes}
+            futs = {d.name: pool.submit(fetch, d, since=since, until=until) for d in remotes}
             for name, fut in futs.items():
                 try:
                     answers[name] = fut.result()
                 except Exception as exc:  # noqa: BLE001 — one device never sinks the table
                     answers[name] = DeviceSessions(name=name, status="error", error=str(exc))
-    owner: dict[str, str] = {}
-    for name in reversed(order):  # earlier devices overwrite → first claimant wins
-        ans = answers[name]
-        if ans.status == "ok":
-            for sid in ans.session_ids:
-                owner[sid] = name
-    buckets: dict[str, list[Any]] = {}
-    for e in entries:
-        buckets.setdefault(owner.get(e.session_id, UNKNOWN_DEVICE), []).append(e)
+    counted: set[str] = set()  # sessions already in some device's row
+    known: set[str] = set()    # sessions any reachable device ran
     rows: list[DeviceUsage] = []
     for name in order:
         ans = answers[name]
         if ans.status != "ok":
             rows.append(DeviceUsage(name=name, status=ans.status, error=ans.error))
-        else:
-            rows.append(summarize_device_usage(name, buckets.get(name, []),
-                                               is_local=name == local_name))
-    if buckets.get(UNKNOWN_DEVICE):
-        rows.append(summarize_device_usage(UNKNOWN_DEVICE, buckets[UNKNOWN_DEVICE]))
+            continue
+        mine = [u for sid, u in ans.usage.items() if sid not in counted]
+        counted.update(ans.usage)
+        known.update(ans.session_ids)
+        rows.append(_device_row(name, mine, is_local=name == local_name))
+    known |= counted
+    unknown = [u for sid, u in session_usage(entries).items() if sid not in known]
+    if unknown:
+        rows.append(_device_row(UNKNOWN_DEVICE, unknown))
     return rows
 
 

@@ -62,78 +62,101 @@ def _fake_run(returncode: int, stdout: str = "", stderr: str = ""):
     return run
 
 
-def test_fetch_remote_parses_session_ids(monkeypatch):
-    run = _fake_run(0, json.dumps({"device": "host-a", "sessionIds": ["s1", "s2"]}))
+def _fetch(device):
+    return axt.fetch_remote_session_ids(device, since="2026-05-01", until="2026-05-20")
+
+
+def test_fetch_remote_parses_ids_and_usage(monkeypatch):
+    payload = {"device": "host-a", "sessionIds": ["s1", "s2"],
+               "usage": {"s1": {"messages": 2, "costUsd": 1.5}}}
+    run = _fake_run(0, json.dumps(payload))
     monkeypatch.setattr(subprocess, "run", run)
-    r = axt.fetch_remote_session_ids(axt.DeviceConfig("host-a", "alias-a"))
-    assert (r.status, r.session_ids) == ("ok", frozenset({"s1", "s2"}))
+    r = _fetch(axt.DeviceConfig("host-a", "alias-a"))
+    assert (r.status, r.session_ids, r.usage) == (
+        "ok", frozenset({"s1", "s2"}), {"s1": {"messages": 2, "costUsd": 1.5}})
     assert "BatchMode=yes" in run.cmd and "alias-a" in run.cmd
-    assert run.cmd[-1].endswith("axt usage sessions --json")
+    assert "axt usage sessions --json --since 2026-05-01 --until 2026-05-20" in run.cmd[-1]
 
 
 def test_fetch_remote_ssh_failure_is_unreachable(monkeypatch):
     monkeypatch.setattr(subprocess, "run", _fake_run(255, stderr="Connection refused"))
-    r = axt.fetch_remote_session_ids(axt.DeviceConfig("host-a"))
+    r = _fetch(axt.DeviceConfig("host-a"))
     assert (r.status, r.error) == ("unreachable", "Connection refused")
 
 
 def test_fetch_remote_old_axt_is_outdated(monkeypatch):
     monkeypatch.setattr(subprocess, "run", _fake_run(
         2, stderr="axt usage: error: argument action: invalid choice: 'sessions'"))
-    r = axt.fetch_remote_session_ids(axt.DeviceConfig("host-a"))
-    assert r.status == "outdated"
+    assert _fetch(axt.DeviceConfig("host-a")).status == "outdated"
+    # A payload without per-session usage is not this build's format either.
+    monkeypatch.setattr(subprocess, "run", _fake_run(0, json.dumps({"sessionIds": []})))
+    assert _fetch(axt.DeviceConfig("host-a")).status == "outdated"
 
 
 def test_fetch_remote_timeout_is_unreachable(monkeypatch):
     def run(cmd, **kw):
         raise subprocess.TimeoutExpired(cmd, 1)
     monkeypatch.setattr(subprocess, "run", run)
-    assert axt.fetch_remote_session_ids(axt.DeviceConfig("host-a")).status == "unreachable"
+    assert _fetch(axt.DeviceConfig("host-a")).status == "unreachable"
+
+
+def test_session_usage_sums_per_session_and_filters_ids():
+    u = axt.session_usage([_entry("s1"), _entry("s1"), _entry("s2")], {"s1"})
+    assert list(u) == ["s1"]
+    assert (u["s1"]["messages"], u["s1"]["inputTokens"], u["s1"]["cacheReadTokens"]) == (2, 2000, 16000)
+    assert u["s1"]["costUsd"] > 0
 
 
 def _answers(mapping: dict):
-    def fetch(device):
+    """Fake remotes: a set → those sessions with 1 message each; a str → that status."""
+    def fetch(device, **kw):
         fetch.asked.append(device.name)
         v = mapping[device.name]
         if isinstance(v, str):
             return axt.DeviceSessions(name=device.name, status=v, error="x")
-        return axt.DeviceSessions(name=device.name, session_ids=frozenset(v))
+        return axt.DeviceSessions(name=device.name, session_ids=frozenset(v),
+                                  usage={sid: {"messages": 1, "costUsd": 1.0} for sid in v})
     fetch.asked = []
     return fetch
 
 
-def test_collect_attributes_shared_sessions_to_their_device():
-    entries = [_entry("s1"), _entry("s1"), _entry("s2"), _entry("s3"), _entry("s9")]
+def _collect(devices, entries, local_ids, fetch, local_name="host-self"):
+    return axt.collect_device_usage(devices, entries=entries, since="a", until="b",
+                                    local_name=local_name, local_ids=local_ids, fetch=fetch)
+
+
+def test_collect_counts_each_device_from_its_own_report():
+    # s1 is this machine's; s2/s3 come from remotes (their transcripts may or
+    # may not be synced here — the remote's own report counts either way);
+    # s9 is in the shared transcripts but no device claims it.
+    entries = [_entry("s1"), _entry("s1"), _entry("s2"), _entry("s9")]
     fetch = _answers({"host-a": {"s2"}, "host-b": {"s3"}})
     devices = (axt.DeviceConfig("host-a"), axt.DeviceConfig("host-self"), axt.DeviceConfig("host-b"))
-    rows = axt.collect_device_usage(devices, entries=entries, local_name="host-self",
-                                    local_ids={"s1"}, fetch=fetch)
+    rows = _collect(devices, entries, {"s1"}, fetch)
     assert sorted(fetch.asked) == ["host-a", "host-b"]  # never SSH to self
     by = {r.name: r for r in rows}
     assert [r.name for r in rows] == ["host-a", "host-self", "host-b", "unknown"]
     assert (by["host-self"].messages, by["host-self"].sessions, by["host-self"].is_local) == (2, 1, True)
-    assert by["host-a"].messages == 1 and by["host-b"].messages == 1 and by["unknown"].messages == 1
-    assert sum(r.cost_usd for r in rows) > 0
+    assert by["host-b"].messages == 1  # not in the shared transcripts, still counted
+    assert by["unknown"].messages == 1 and by["host-a"].cost_usd == 1.0
 
 
-def test_collect_first_claimant_wins_and_failed_device_keeps_a_status_row():
+def test_collect_counts_a_shared_session_once_for_the_first_claimant():
     entries = [_entry("s1"), _entry("s2")]
     fetch = _answers({"host-a": {"s1"}, "host-b": "unreachable"})
     devices = (axt.DeviceConfig("host-a"), axt.DeviceConfig("host-b"))
-    rows = axt.collect_device_usage(devices, entries=entries, local_name="host-self",
-                                    local_ids={"s1"}, fetch=fetch)
+    rows = _collect(devices, entries, {"s1"}, fetch)
     by = {r.name: r for r in rows}
     assert [r.name for r in rows] == ["host-self", "host-a", "host-b", "unknown"]
-    # Unlisted self is prepended, so it is the first claimant of shared "s1".
+    # Unlisted self is prepended, so it is the first claimant of "s1".
     assert by["host-self"].messages == 1 and by["host-a"].messages == 0
     assert by["host-b"].status == "unreachable" and by["unknown"].messages == 1
 
 
 def test_collect_turns_a_crashing_fetch_into_an_error_row():
-    def fetch(device):
+    def fetch(device, **kw):
         raise RuntimeError("boom")
-    rows = axt.collect_device_usage((axt.DeviceConfig("host-a"),), entries=[],
-                                    local_name="host-self", local_ids=set(), fetch=fetch)
+    rows = _collect((axt.DeviceConfig("host-a"),), [], set(), fetch)
     assert rows[1].status == "error" and "boom" in rows[1].error
 
 
@@ -186,19 +209,19 @@ def test_usage_month_json_reports_totals(tmp_path: Path, monkeypatch):
 def test_usage_sessions_json_is_the_device_wire_format(tmp_path: Path, monkeypatch):
     _isolate(tmp_path, monkeypatch)
     monkeypatch.setattr("axt.local_session_ids", lambda: {"s2", "s1"})
-    code, out = _run(["usage", "sessions", "--json"])
+    code, out = _run(["usage", "sessions", "--json", "--timezone", "UTC"])
     assert code == 0
     data = json.loads(out)
-    assert data == {"device": "host-self", "sessionIds": ["s1", "s2"]}
-    assert axt.device_sessions_from_json("host-self", data).session_ids == {"s1", "s2"}
+    assert (data["device"], data["sessionIds"], list(data["usage"])) == ("host-self", ["s1", "s2"], ["s1"])
+    parsed = axt.device_sessions_from_json("host-self", data)
+    assert parsed.status == "ok" and parsed.usage["s1"]["messages"] == 1
 
 
 def test_usage_devices_sorts_by_device(tmp_path: Path, monkeypatch):
     _isolate(tmp_path, monkeypatch, {"devices": ["host-b", "host-self", "host-a"]})
     monkeypatch.setattr("axt.local_session_ids", lambda: {"s1"})
-    fake = lambda d: axt.DeviceSessions(name=d.name)
-    monkeypatch.setattr("axt.fetch_remote_session_ids", fake)
-    monkeypatch.setattr("axt.core.fetch_remote_session_ids", fake)
+    monkeypatch.setattr("axt.fetch_remote_session_ids",
+                        lambda d, **kw: axt.DeviceSessions(name=d.name))
     code, out = _run(["usage", "devices", "--sort", "device", "--json", "--timezone", "UTC"])
     assert code == 0
     rows = json.loads(out)
@@ -206,6 +229,12 @@ def test_usage_devices_sorts_by_device(tmp_path: Path, monkeypatch):
     assert rows[2]["messages"] == 1 and rows[2]["local"] is True
     code, out = _run(["usage", "devices", "--sort", "device", "--desc", "--timezone", "UTC"])
     assert out.index("host-self") < out.index("host-b") < out.index("host-a")
+
+
+def test_usage_devices_rejects_filters_it_cannot_apply():
+    import pytest
+    with pytest.raises(SystemExit):
+        axt.build_parser().parse_args(["usage", "devices", "--model", "x"])
 
 
 # ─── TUI ─────────────────────────────────────────────────────────────────────
