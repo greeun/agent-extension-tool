@@ -38,9 +38,20 @@ def test_get_model_pricing_claude_5_family():
     assert fable.context_window == 1_000_000
     sonnet = axt.get_model_pricing("claude-sonnet-5")
     assert sonnet is not None
-    assert sonnet.input == 3.0 and sonnet.output == 15.0
+    assert sonnet.input == 2.0 and sonnet.output == 10.0
     # Dated ids resolve via prefix match.
     assert axt.get_model_pricing("claude-haiku-4-5-20251001") is not None
+
+
+def test_get_model_pricing_claude_5_5_generation():
+    """Opus 5.5 / Haiku 5.5 each resolve to their own row: without one,
+    `claude-opus-5-5` would fall through to the `claude-opus-5` prefix and
+    bill at the older, higher rate."""
+    opus = axt.get_model_pricing("claude-opus-5-5")
+    assert (opus.input, opus.output, opus.cache_write, opus.cache_read) == (4.0, 20.0, 5.0, 0.2)
+    haiku = axt.get_model_pricing("claude-haiku-5-5")
+    assert (haiku.input, haiku.output, haiku.cache_write, haiku.cache_read) == (0.1, 0.5, 0.125, 0.01)
+    assert axt.get_model_pricing("claude-opus-5").input == 5.0
 
 
 def test_get_model_pricing_unknown_returns_none():
