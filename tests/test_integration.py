@@ -460,8 +460,8 @@ def test_jsonl_entry_becomes_cost_through_adapter_and_pricing(tmp_path: Path, mo
                        uni.cache_write_tokens, uni.cache_read_tokens),
         uni.model,
     )
-    # claude-sonnet-5: 3.00 + 15.00 + 3.75 + 0.30 per 1M tokens.
-    assert cost == pytest.approx(22.05)
+    # claude-sonnet-5: 2.00 + 10.00 + 2.50 + 0.20 per 1M tokens.
+    assert cost == pytest.approx(14.7)
 
 
 def test_v1_cache_is_discarded_and_the_rebuilt_cache_is_reusable(tmp_path: Path, monkeypatch):

@@ -255,7 +255,7 @@ Gap 코드 단계의 실제 작성 대상은 **`NEW` 10건 + `PARTIAL` 16건 = 2
 |---|---|---|---|---|---|---|---|---|
 | TC-UNIT-163 | SC-UNIT-048 | 정확 일치 단가 | `reload_pricing_table()` | `claude-opus-4-7` | `input=5.00, output=25.00, cache_write=6.25, cache_read=0.50` | Critical | US-USG06 AC1 | COVERED `test_pricing.py::test_get_model_pricing_exact_match` |
 | TC-UNIT-164 | SC-UNIT-048 | 가장 긴 키 우선 접두 매칭 | 동상 | `claude-opus-4-7-r1` | `claude-opus-4` 가 아니라 `claude-opus-4-7` 의 단가 | Critical | US-USG06 AC1 | COVERED `test_pricing.py::test_get_model_pricing_prefix_match` |
-| TC-UNIT-165 | SC-UNIT-048 | Claude 5 계열 단가 | 동상 | `claude-fable-5` / `claude-sonnet-5` / `claude-haiku-4-5` | 10/50/12.5/1.0, 3/15/3.75/0.3, 1/5/1.25/0.1 | Critical | US-USG06 AC1 | COVERED `test_pricing.py::test_get_model_pricing_claude_5_family` |
+| TC-UNIT-165 | SC-UNIT-048 | Claude 5 계열 단가 | 동상 | `claude-fable-5` / `claude-sonnet-5` / `claude-haiku-4-5` | 10/50/12.5/1.0, 2/10/2.5/0.2, 1/5/1.25/0.1 | Critical | US-USG06 AC1 | COVERED `test_pricing.py::test_get_model_pricing_claude_5_family` |
 | TC-UNIT-166 | SC-UNIT-048 | 미등록 모델 → `None` | 동상 | `"gpt-9"` | `None`, `get_context_window_size` 도 `None` | High | US-USG06 AC2 | COVERED `test_pricing.py` (2개) |
 | TC-UNIT-167 | SC-UNIT-048 | 컨텍스트 윈도우 크기 | 동상 | opus/sonnet/fable / haiku | 1,000,000 / 200,000 | High | US-CTX01 | COVERED `test_pricing.py::test_get_context_window_claude_models` |
 | TC-UNIT-168 | SC-UNIT-049 | output 5,000,000 토큰 = $125.00 | 동상 | `TokenUsage(0, 5_000_000, 0, 0)`, `claude-opus-4-7` | `125.00` (approx) | Critical | US-USG06 AC1 | COVERED `test_pricing.py::test_calculate_cost_claude_opus` |

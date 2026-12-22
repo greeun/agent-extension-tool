@@ -525,7 +525,7 @@
 2. 로드해 `UnifiedUsageEntry` 로 변환한다
 3. 비용을 계산한다
 
-**Expected Output**: `3.00 + 15.00 + 3.75 + 0.30 == 22.05` (USD, `pricing.json` 의 claude-sonnet-5 단가 × 각 1M 토큰).
+**Expected Output**: `2.00 + 10.00 + 2.50 + 0.20 == 14.70` (USD, `pricing.json` 의 claude-sonnet-5 단가 × 각 1M 토큰).
 **Actual Output**: —
 **Status**: —
 
