@@ -50,7 +50,7 @@ from dataclasses import dataclass, field, replace as dc_replace
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Optional, Sequence, TypeVar
 
-__version__ = "1.30.2"
+__version__ = "1.31.0"
 
 T = TypeVar("T")
 
