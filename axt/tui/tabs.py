@@ -175,6 +175,14 @@ class TuiState:
     # the viewport follows the first match at/after this row and falls back
     # to it when the query stops matching (or on Esc-cancel).
     usage_search_anchor: int = 0
+    # Devices table (config `devices`): per-machine month rows, fetched over
+    # SSH by a second background thread once the local entries are in. None =
+    # not fetched yet. `usage_device_sort` is a DEVICE_SORT_COLUMNS key;
+    # `usage_device_sort_desc` None = that column's natural direction.
+    usage_devices: Optional[list] = None
+    usage_devices_loading: bool = False
+    usage_device_sort: str = "cost"
+    usage_device_sort_desc: Optional[bool] = None
 
     # Context tab.
     context_analysis: Optional[Any] = None
@@ -1555,6 +1563,8 @@ def _kick_usage_reload(state: TuiState) -> None:
             state.usage_config = config
             state.usage_entries = entries
             state.usage_load_failed = ""
+            if config.devices:
+                _kick_device_reload(state, config, entries, month_start)
             if state.status == "Loading Claude usage…":
                 set_status(state, "")
         except Exception as exc:  # noqa: BLE001 — same reason as the vault scan
@@ -1569,6 +1579,74 @@ def _kick_usage_reload(state: TuiState) -> None:
     state.usage_load_thread = t
     t.start()
 
+
+def _kick_device_reload(state: TuiState, config: Any, entries: list, since: str) -> None:
+    """Fetch the Devices table in its own thread (remotes answer over SSH and
+    can take seconds; the local summary must not wait on them). Previously
+    fetched rows stay visible while the refresh runs."""
+    if state.usage_devices_loading:
+        return
+    state.usage_devices_loading = True
+
+    def _worker() -> None:
+        try:
+            state.usage_devices = collect_device_usage(
+                config.devices, entries=entries,
+                since=since, until=_today_in_tz(config.timezone))
+        except Exception as exc:  # noqa: BLE001 — never take the Usage tab down
+            state.usage_devices = [DeviceUsage(name="(devices)", status="error",
+                                               error=str(exc) or exc.__class__.__name__)]
+        finally:
+            state.usage_devices_loading = False
+
+    threading.Thread(target=_worker, name="axt-usage-devices", daemon=True).start()
+
+
+def usage_device_sort_label(state: TuiState) -> str:
+    """`cost▼` style label for the Devices table's active sort."""
+    key, _, natural = device_sort_spec(state.usage_device_sort)
+    desc = natural if state.usage_device_sort_desc is None else state.usage_device_sort_desc
+    return f"{key}{'▼' if desc else '▲'}"
+
+
+def _usage_device_lines(state: TuiState, config: Any, w: int) -> list[tuple[int, str, int, int]]:
+    """Devices section of the Usage body (empty when no devices configured)."""
+    if not config.devices:
+        return []
+    lines: list[tuple[int, str, int, int]] = []
+    title = f"Devices (this month)  sort={usage_device_sort_label(state)}"
+    if state.usage_devices_loading:
+        title += "  " + animate_ellipsis("fetching")
+    lines.append((2, fit_cells(title, w - 4), w - 4, CP_TITLE()))
+    rows = state.usage_devices
+    if rows is None:
+        lines.append((4, "—", w - 8, CP_DIM()))
+        lines.append((0, "", w, 0))
+        return lines
+    key = device_sort_spec(state.usage_device_sort)[0]
+    glyph = usage_device_sort_label(state)[-1]
+
+    def h(label: str, col: str, width: int, left: bool = False) -> str:
+        text = label + (glyph if col == key else "")
+        return text.ljust(width) if left else text.rjust(width)
+
+    lines.append((4, fit_cells(
+        f"{h('device', 'device', 18, True)} {h('sessions', 'sessions', 10)} "
+        f"{h('msgs', 'msgs', 8)} {h('tokens', 'tokens', 9)} {h('cost', 'cost', 11)}  status",
+        w - 8), w - 8, CP_DIM()))
+    for r in sort_device_usage(rows, state.usage_device_sort, state.usage_device_sort_desc):
+        name = r.name + (" *" if r.is_local else "")
+        if r.status == "ok":
+            text = (f"{name[:18].ljust(18)} {str(r.sessions).rjust(10)} {str(r.messages).rjust(8)} "
+                    f"{format_tokens(r.total_tokens).rjust(9)} {('$' + format(r.cost_usd, '.2f')).rjust(11)}  ok")
+            attr = 0
+        else:
+            text = (f"{name[:18].ljust(18)} {'—'.rjust(10)} {'—'.rjust(8)} {'—'.rjust(9)} "
+                    f"{'—'.rjust(11)}  {r.status}: {r.error}")
+            attr = CP_DIM()
+        lines.append((4, fit_cells(text, w - 8), w - 8, attr))
+    lines.append((0, "", w, 0))
+    return lines
 
 
 def _fmt_quota_eta(reset_at: Optional[datetime]) -> str:
@@ -1723,6 +1801,8 @@ def _usage_summary_lines(
             lines.append((2, fit_cells(line, w - 4), w - 4, 0))
         lines.append((0, "", w, 0))  # gap between cards
 
+    lines.extend(_usage_device_lines(state, config, w))
+
     lines.append((2, "Last 14 days (daily cost):", w - 4, CP_TITLE()))
     chart_data = _daily_costs(entries, 14, tz)
     # Bar-chart helper returns x=0 lines; nudge them to x=4 so they
@@ -1776,7 +1856,9 @@ def render_usage_tab(stdscr, state: TuiState, y0: int, h: int, w: int) -> None:
     # is part of the signature — otherwise the cached buffer would freeze the
     # animation on whatever frame built it.
     sig = (id(entries), id(config), w,
-           ellipsis_frame() if entries is None else "")
+           ellipsis_frame() if entries is None or state.usage_devices_loading else "",
+           id(state.usage_devices), state.usage_devices_loading,
+           state.usage_device_sort, state.usage_device_sort_desc)
     if state.usage_lines is None or state.usage_lines_sig != sig:
         lines: list[tuple[int, str, int, int]] = []
         if entries is None:
@@ -1975,6 +2057,19 @@ def handle_usage_input(state: TuiState, key: int) -> Optional[str]:
         state.usage_search = ""
         state.usage_match_idx = -1
         return "Search cleared"
+    if key in (ord("s"), ord("S")) and not (state.usage_config and state.usage_config.devices):
+        return 'Devices sort: no devices configured (config "devices")'
+    if key == ord("s"):
+        keys = [c[0] for c in DEVICE_SORT_COLUMNS]
+        cur = device_sort_spec(state.usage_device_sort)[0]
+        state.usage_device_sort = keys[(keys.index(cur) + 1) % len(keys)]
+        state.usage_device_sort_desc = None
+        return f"Devices sort: {usage_device_sort_label(state)}"
+    if key == ord("S"):
+        _, _, natural = device_sort_spec(state.usage_device_sort)
+        cur = natural if state.usage_device_sort_desc is None else state.usage_device_sort_desc
+        state.usage_device_sort_desc = not cur
+        return f"Devices sort: {usage_device_sort_label(state)}"
     if key == ord("r"):
         _kick_usage_reload(state)
         # _kick_usage_reload already set state.status to the loading
@@ -3376,6 +3471,7 @@ def sort_cycle_help(sub: str) -> str:
 # they are spelled out here rather than folded into the Extensions loop.
 _PROJECT_SORT_SUB = "project"
 _SOURCES_SORT_SUB = "sources"
+_USAGE_DEVICES_SORT_SUB = "usage-devices"
 
 
 def _default_sort_pref(sub: str) -> SortPref:
@@ -3385,6 +3481,8 @@ def _default_sort_pref(sub: str) -> SortPref:
         return SortPref(column=_PROJECT_SORT_SPECS[0][0])
     if sub == _SOURCES_SORT_SUB:
         return SortPref(column=_SOURCES_SORT_SPECS[0][0])
+    if sub == _USAGE_DEVICES_SORT_SUB:
+        return SortPref(column=DEVICE_SORT_COLUMNS[0][0])
     cols = _SORT_COLUMNS.get(sub)
     return SortPref(column=cols[0][0] if cols else "")
 
@@ -3400,6 +3498,8 @@ def collect_sort_prefs(state: TuiState) -> dict[str, SortPref]:
         "vault": SortPref(column=state.vault_sort, desc=state.vault_sort_desc),
         _PROJECT_SORT_SUB: SortPref(column=state.project_sort),
         _SOURCES_SORT_SUB: SortPref(column=state.sources_sort),
+        _USAGE_DEVICES_SORT_SUB: SortPref(column=state.usage_device_sort,
+                                          desc=state.usage_device_sort_desc),
     }
     for sub in set(state.ext_sort) | set(state.ext_sort_desc):
         prefs[sub] = SortPref(
@@ -3425,6 +3525,9 @@ def apply_sort_prefs(state: TuiState, prefs: dict[str, SortPref]) -> None:
         elif sub == _SOURCES_SORT_SUB:
             # Same as Project: _SOURCES_SORT_SPECS fixes the direction.
             state.sources_sort = pref.column
+        elif sub == _USAGE_DEVICES_SORT_SUB:
+            state.usage_device_sort = pref.column
+            state.usage_device_sort_desc = pref.desc
         elif sub == "vault":
             state.vault_sort = pref.column
             state.vault_sort_desc = pref.desc

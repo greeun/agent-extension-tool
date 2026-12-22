@@ -5,7 +5,7 @@
 > **v1.0.0: Claude-only.** 이전 multi-platform (v0.2.x) 지원은 제거되었다. 사용량 / 비용 / 플랜 / 컨텍스트 분석은 모두 Claude 한정.
 
 집계 결과:
-- **CLI 명령**: 15개 그룹 × 총 52개 서브명령 (`tui` 포함)
+- **CLI 명령**: 15개 그룹 × 총 54개 서브명령 (`tui` 포함)
 - **TUI 탭**: 3개 메인(Extensions / Context / Usage) + Extensions 8개 서브탭 + Context 2개 서브탭
 - **Usage 플랫폼**: Claude 단일 → `UnifiedUsageEntry` 어댑터 → 모델별 pricing
 
@@ -102,7 +102,7 @@ TUI 대시보드 실행. 최초 실행(마커 `~/.config/axt/onboarded` 부재) 
 - 병렬 실행: 확인은 타입별 updater를 동시에 돌리고, git-backed 스킬·명령·에이전트의 `git fetch`도 항목별로 병렬(최대 8). 적용(`--apply`, TUI 마크 일괄 `u`)도 병렬이며 결과는 입력 순서로 출력. 같은 마켓플레이스의 sync와 그 플러그인들은 한 lane에서 순서대로(마켓플레이스 sync 1회 후 플러그인은 재sync 생략), 같은 git 저장소의 항목은 저장소별 잠금으로 직렬화, `installed_plugins.json` 쓰기는 잠금으로 보호. TUI 일괄 `u`는 항목이 끝날 때마다 상태바에 `Updated <이름> (i/N), M still updating…` 표시
 - 티어: Tier 1(자동 적용) 플러그인/마켓플레이스/git-backed 스킬·명령·에이전트, Tier 2(리포트 전용) MCP 서버(`pinned @x.y.z` / `floating (@latest)` / `unpinned`) 및 non-git 독립 항목, Tier 3(위임) Claude Code 바이너리
 
-### 1.9 `axt usage` (5)
+### 1.9 `axt usage` (7)
 공통 옵션: `--since YYYY-MM-DD`, `--until YYYY-MM-DD`, `--model <name>`, `--project <name>`, `--timezone <tz>`, `--locale <loc>`, `--json`, `--csv`.
 > **미구현**: `--breakdown`, `--export <path>` 는 이 문서가 오래 약속해 왔지만 argparse 에 등록된 적이 없다 (지정 시 `exit 2`). 구현되면 이 줄을 지우고 위 목록에 합친다.
 
@@ -110,7 +110,9 @@ TUI 대시보드 실행. 최초 실행(마커 `~/.config/axt/onboarded` 부재) 
 |---|---|
 | `today` (기본) | 오늘 요약 (sessions/models/tokens/cost) |
 | `week` | 주간 일별 분석 |
-| `month` | 월간 누적 (예산 바 포함) |
+| `month` | 월간 누적 (예산 바 포함). `--json`은 sessions/messages/토큰/비용 합계를 JSON으로 출력 |
+| `sessions` | 이 장비에서 실행된 세션과 이번 달(`--since`/`--until`) 세션별 사용량. `--json`은 `{"device", "since", "until", "sessionIds", "usage": {세션: 합계}}` — `devices`가 SSH로 원격 장비에 묻는 형식 |
+| `devices` | 이번 달 사용량을 장비별로 표시. `--sort {cost,device,tokens,sessions,msgs}`, `--asc`/`--desc`, `--json`, `--since`/`--until`/`--timezone`. 장비 목록은 config `devices` |
 | `blocks` | 5h 빌링 블록 (옵션 `--active`) |
 | `session <id>` | 세션 prefix 매칭 상세 |
 
@@ -222,6 +224,13 @@ P           skill 전용 — PROJECT `.claude/skills` + `.agents/skills` 미러 
 
 ### 2.8 Usage 탭
 Plan 라벨 + "API-rate estimates" 캡션(구독 청구액이 아님을 명시) + 미등록 모델 경고(`pricing.json`에 없는 모델의 엔트리가 있으면 `⚠ N entries from unpriced models (…)` — 비용 합계에서 제외됨을 표시) + 월간 예산 progress bar + Today/Week/Month 카드 + 14일 BarChart + Active Block + Insights(large-context %, parallel %, top model) + plan rate-limit(5h/7d) 라인. 키: `r` 새로고침, `/` 리포트 검색(목록 필터가 아닌 매칭 점프 — vault와 동일한 `/search:` 입력 밴드가 상단에 표시되고, 타이핑하는 동안 앵커(`/` 누른 시점의 스크롤) 이후 첫 매칭 라인으로 라이브 점프, 매칭이 없어지면 앵커로 복귀. Enter 적용 후 `n`/`N` 다음/이전 매칭 순환, 매칭 라인 하이라이트(현재 매칭은 reverse), 상태바에 `match i/N`, 입력 중 Esc는 취소+앵커 복귀, 적용 후 Esc는 해제). 타이틀 행(`Claude usage — this month`)은 스크롤 버퍼 밖의 **고정 필터바** — 항상 표시되며 검색 적용 시 `search='q'`·`match i/N` 칩을 담음. 배치는 `구분선 → /search: 밴드 → 타이틀/필터바 → 리포트`. (v0.2.x의 platform/cursor 서브탭은 제거. 별도였던 Dashboard 탭은 이 탭의 상단(Plan/Budget 블록)으로 흡수됨.)
+
+**Devices 표** (config `devices`를 지정했을 때만 Month 카드 아래에 표시): 이번 달 사용량을 장비별 행(device / sessions / msgs / tokens / cost / status)으로 보여 준다. 각 세션은 **그 세션을 실행한 장비**의 사용량으로 센다. 장비마다 로컬에만 남는 `session-env/<id>`, `file-history/<id>`, `history.jsonl`의 `sessionId`로 자기 세션을 가려내고, 자기 기록에서 그 세션들의 사용량을 세션별로 합산해 보고한다. 원격 장비는 SSH(`BatchMode=yes`)로 `axt usage sessions --json`을 실행해 답하고, 이 장비는 디스크에서 직접 읽는다(자기 자신에게 SSH로 접속하지 않음). 그래서 `~/.claude/projects`를 장비끼리 동기화하든(합계가 모든 장비에서 같아도 장비별로 나뉨) 하지 않든 맞게 집계된다. 여러 장비가 보고한 세션(다른 장비에서 이어서 실행한 세션)은 행 순서상 첫 장비에서 한 번만 센다. 이 장비의 기록에 있지만 어느 장비도 자기 것이라 하지 않은 세션은 `unknown` 행에 모은다. 비용은 각 장비의 `pricing.json`으로 계산되므로 단가표에 없는 모델은 $0이다. 연결 실패는 `unreachable`, 원격 axt에 `usage sessions`가 없으면 `outdated` 상태 행으로 표시된다. 본문 포커스(↓/Enter) 후 `s` = 정렬 컬럼 순환(cost→device→tokens→sessions→msgs, 각 컬럼 기본 방향으로 진입), `S` = ▲/▼ 전환. `unknown`과 상태 행은 방향과 무관하게 맨 아래. 정렬은 `sort` 맵의 `usage-devices` 키로 저장·복원. `r`은 장비 표도 다시 가져온다.
+
+config 예 (`~/.config/axt/config.json`, `ssh`를 생략하면 `name`을 호스트로 사용, 문자열만 써도 됨):
+```json
+"devices": [{"name": "studio", "ssh": "studio-host"}, {"name": "laptop", "ssh": "laptop-host"}]
+```
 
 ### 2.10 공통 위젯
 - **Table**: prefix 4셀(`▸/space + ■/□` 또는 `▸/space + 번호`), 마지막 컬럼 자동 확장, selected는 cyan+bold (inverse 회피)

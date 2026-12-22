@@ -42,10 +42,10 @@ axt command  {list, link <name|path>... [-n <name>] [--scope global|project], un
 axt agent    {list, link <name|path>... [-n <name>] [--scope global|project], unlink <name>... [--scope ...]}
 axt mcp      {list, info <name>, enable <name> [--global], disable <name> [--global]}
 axt hook     {list, enable <index>, disable <index>}
-axt usage    [today | week | month | blocks [--active] | session <id>]
+axt usage    [today | week | month | blocks [--active] | session <id> | sessions | devices [--sort cost|device|tokens|sessions|msgs] [--asc|--desc]]
              [--since YYYY-MM-DD] [--until YYYY-MM-DD]
              [--model <id>] [--project <name>]
-             [--json]   # today, week only
+             [--json]   # today, week, month, sessions, devices
              [--csv]    # week only
 axt plan     [overview | set <plan-name|auto>]
 axt project  {init, add <type> <name>... [--mirror-agents] [--force-agents], remove <type> <name> [--mirror-agents], sync, status}

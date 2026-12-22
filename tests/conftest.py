@@ -21,6 +21,19 @@ if str(_HERE) not in sys.path:
 
 
 @pytest.fixture(autouse=True)
+def _no_device_ssh(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Never SSH to a real machine: a Devices-table code path reached through
+    a real config would otherwise ask every configured device. Tests that
+    exercise the fetch itself use the original captured at import time,
+    with `subprocess.run` stubbed."""
+    import axt.core
+
+    def _offline(device, **kw):
+        return axt.core.DeviceSessions(name=device.name, status="unreachable", error="test")
+    monkeypatch.setattr("axt.core.fetch_remote_session_ids", _offline)
+
+
+@pytest.fixture(autouse=True)
 def _no_async_update_sweep(monkeypatch: pytest.MonkeyPatch) -> None:
     """Neutralize the Upd-column background check for every test.
 

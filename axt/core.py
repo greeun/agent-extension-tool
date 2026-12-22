@@ -4965,6 +4965,19 @@ def detect_claude_plan(
 
 
 @dataclass(frozen=True)
+class DeviceConfig:
+    """One machine whose Claude usage the Usage tab's Devices table compares.
+
+    ``name`` is the label shown in the table and is matched against this
+    machine's own name (`local_device_name`) so the local row is read from
+    disk instead of over SSH — never SSH to self. ``ssh`` is the host or SSH
+    alias the remote rows are fetched from (empty = same as ``name``).
+    """
+    name: str
+    ssh: str = ""
+
+
+@dataclass(frozen=True)
 class SortPref:
     """One list's remembered sort, keyed by sub-tab in ``AxtConfig.sort``.
 
@@ -4995,6 +5008,8 @@ class AxtConfig:
     # ("vault" / "skills" / … / "project"). Empty = every list opens on its
     # own default column. Written once when the TUI exits.
     sort: dict[str, SortPref] = field(default_factory=dict)
+    # Machines the Usage tab's Devices table compares (empty = table hidden).
+    devices: tuple[DeviceConfig, ...] = ()
 
 
 def _plan_from_json(data: Any) -> Optional[PlanConfig]:
@@ -5055,6 +5070,42 @@ def _sort_prefs_to_json(prefs: dict[str, SortPref]) -> dict[str, Any]:
     return out
 
 
+def _devices_from_json(data: Any) -> tuple[DeviceConfig, ...]:
+    """Parse the config's ``devices`` list, dropping unusable entries.
+
+    Accepts ``{"name": ..., "ssh": ...}`` objects or bare strings (a bare
+    string is both the label and the SSH host). Duplicate names keep the
+    first entry so the table never shows one machine twice.
+    """
+    if not isinstance(data, list):
+        return ()
+    out: list[DeviceConfig] = []
+    seen: set[str] = set()
+    for raw in data:
+        if isinstance(raw, str):
+            name, ssh = raw.strip(), ""
+        elif isinstance(raw, dict):
+            name = str(raw.get("name") or "").strip()
+            ssh = str(raw.get("ssh") or "").strip()
+        else:
+            continue
+        if not name or name in seen:
+            continue
+        seen.add(name)
+        out.append(DeviceConfig(name=name, ssh=ssh))
+    return tuple(out)
+
+
+def _devices_to_json(devices: Sequence[DeviceConfig]) -> list[dict[str, str]]:
+    out: list[dict[str, str]] = []
+    for d in devices:
+        entry = {"name": d.name}
+        if d.ssh:
+            entry["ssh"] = d.ssh
+        out.append(entry)
+    return out
+
+
 def load_config(config_path: os.PathLike[str] | str) -> AxtConfig:
     """Merge the user's config.json over `AxtConfig` defaults."""
     saved = read_json(config_path, fallback={})
@@ -5079,6 +5130,7 @@ def load_config(config_path: os.PathLike[str] | str) -> AxtConfig:
         auto_detect_plan=bool(saved.get("autoDetectPlan", default.auto_detect_plan)),
         plans=plans,
         sort=_sort_prefs_from_json(saved.get("sort")),
+        devices=_devices_from_json(saved.get("devices")),
     )
 
 
@@ -5096,7 +5148,278 @@ def save_config(config_path: os.PathLike[str] | str, config: AxtConfig) -> None:
         "plans": {k: _plan_to_json(v) for k, v in config.plans.items()},
         "sort": _sort_prefs_to_json(config.sort),
     }
+    if config.devices:
+        payload["devices"] = _devices_to_json(config.devices)
     write_json_atomic(config_path, payload)
+
+
+# ─── Per-device usage (Usage tab Devices table, `axt usage devices`) ────────
+#
+# Transcripts (~/.claude/projects) are often synced between machines, so a
+# remote machine's own usage total is everyone's total and says nothing about
+# which machine did the work. Instead the shared transcripts are summed here
+# and every session is attributed to the machine that ran it, using the
+# traces Claude Code leaves only on that machine: session-env/<id>,
+# file-history/<id> and the sessionId of history.jsonl lines. Remote machines
+# report just that ID list over SSH (`axt usage sessions --json`); sessions
+# no machine claims land in an "unknown" row.
+
+DEVICE_SSH_CONNECT_TIMEOUT_S = 5
+DEVICE_FETCH_TIMEOUT_S = 30
+UNKNOWN_DEVICE = "unknown"
+
+
+@dataclass(frozen=True)
+class DeviceUsage:
+    name: str
+    status: str = "ok"  # ok | unreachable | outdated | error
+    sessions: int = 0
+    messages: int = 0
+    input_tokens: int = 0
+    output_tokens: int = 0
+    cache_write_tokens: int = 0
+    cache_read_tokens: int = 0
+    cost_usd: float = 0.0
+    is_local: bool = False
+    error: str = ""
+
+    @property
+    def total_tokens(self) -> int:
+        return (self.input_tokens + self.output_tokens
+                + self.cache_write_tokens + self.cache_read_tokens)
+
+
+def local_device_name() -> str:
+    """This machine's name: macOS ComputerName, else the network node name."""
+    if sys.platform == "darwin":
+        try:
+            r = subprocess.run(["scutil", "--get", "ComputerName"],
+                               capture_output=True, text=True, timeout=5)
+            name = r.stdout.strip()
+            if r.returncode == 0 and name:
+                return name
+        except (OSError, subprocess.SubprocessError):
+            pass
+    import platform
+    return platform.node() or "local"
+
+
+def local_session_ids(claude_dir: Optional[Path] = None) -> set[str]:
+    """IDs of the sessions that ran on THIS machine.
+
+    Read from the per-machine traces only (session-env/, file-history/,
+    history.jsonl) — never from projects/, which may be synced from others.
+    """
+    root = Path(claude_dir) if claude_dir is not None else PATHS.claude_dir
+    ids: set[str] = set()
+    for sub in ("session-env", "file-history"):
+        try:
+            ids.update(p.name for p in (root / sub).iterdir() if not p.name.startswith("."))
+        except OSError:
+            pass
+    try:
+        with open(root / "history.jsonl", encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                try:
+                    sid = json.loads(line).get("sessionId")
+                except (ValueError, AttributeError):
+                    continue
+                if isinstance(sid, str) and sid:
+                    ids.add(sid)
+    except OSError:
+        pass
+    return ids
+
+
+_SESSION_USAGE_KEYS = ("messages", "inputTokens", "outputTokens",
+                       "cacheCreationTokens", "cacheReadTokens", "costUsd")
+
+
+def session_usage(entries: Sequence[Any], session_ids: Optional[set[str]] = None
+                  ) -> dict[str, dict[str, float]]:
+    """Per-session totals of `entries` (only `session_ids`, when given).
+
+    This is what a device reports about itself: each machine sums its own
+    sessions from its own transcripts, so a machine whose ~/.claude/projects
+    is NOT shared is still counted correctly.
+    """
+    out: dict[str, dict[str, float]] = {}
+    for e in entries:
+        if session_ids is not None and e.session_id not in session_ids:
+            continue
+        u = out.setdefault(e.session_id, dict.fromkeys(_SESSION_USAGE_KEYS, 0))
+        u["messages"] += 1
+        u["inputTokens"] += e.input_tokens
+        u["outputTokens"] += e.output_tokens
+        u["cacheCreationTokens"] += e.cache_write_tokens
+        u["cacheReadTokens"] += e.cache_read_tokens
+        u["costUsd"] += calculate_cost(
+            TokenUsage(e.input_tokens, e.output_tokens,
+                       e.cache_write_tokens, e.cache_read_tokens),
+            e.model,
+        )
+    return out
+
+
+def _device_row(name: str, per_session: Sequence[dict[str, float]], *,
+                is_local: bool = False) -> DeviceUsage:
+    def total(key: str) -> float:
+        return sum(float(u.get(key, 0) or 0) for u in per_session)
+    return DeviceUsage(
+        name=name,
+        sessions=len(per_session),
+        messages=int(total("messages")),
+        input_tokens=int(total("inputTokens")),
+        output_tokens=int(total("outputTokens")),
+        cache_write_tokens=int(total("cacheCreationTokens")),
+        cache_read_tokens=int(total("cacheReadTokens")),
+        cost_usd=total("costUsd"),
+        is_local=is_local,
+    )
+
+
+@dataclass(frozen=True)
+class DeviceSessions:
+    """One device's answer: which sessions ran on it, and their usage."""
+    name: str
+    status: str = "ok"  # ok | unreachable | outdated | error
+    session_ids: frozenset[str] = frozenset()
+    usage: dict[str, dict[str, float]] = field(default_factory=dict)
+    error: str = ""
+
+
+def device_sessions_from_json(name: str, data: Any) -> DeviceSessions:
+    """Parse an `axt usage sessions --json` payload; malformed → "outdated"."""
+    ids = data.get("sessionIds") if isinstance(data, dict) else None
+    usage = data.get("usage") if isinstance(data, dict) else None
+    if not isinstance(ids, list) or not isinstance(usage, dict):
+        return DeviceSessions(name=name, status="outdated",
+                              error="remote axt has no `usage sessions --json`")
+    clean = {sid: u for sid, u in usage.items()
+             if isinstance(sid, str) and isinstance(u, dict)}
+    return DeviceSessions(name=name, session_ids=frozenset(i for i in ids if isinstance(i, str)),
+                          usage=clean)
+
+
+def fetch_remote_session_ids(device: DeviceConfig, *, since: str, until: str,
+                             timeout: float = DEVICE_FETCH_TIMEOUT_S) -> DeviceSessions:
+    """Ask `device` over SSH which sessions ran on it and what they used.
+
+    BatchMode keeps SSH from ever prompting (the TUI owns the terminal);
+    exit 255 is SSH's own failure, so it reads as "unreachable".
+    """
+    import shlex
+    remote = ('PATH="$HOME/.local/bin:$PATH" axt usage sessions --json'
+              f" --since {shlex.quote(since)} --until {shlex.quote(until)}")
+    cmd = ["ssh", "-o", "BatchMode=yes",
+           "-o", f"ConnectTimeout={DEVICE_SSH_CONNECT_TIMEOUT_S}",
+           device.ssh or device.name, remote]
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True,
+                           timeout=timeout, stdin=subprocess.DEVNULL)
+    except subprocess.TimeoutExpired:
+        return DeviceSessions(name=device.name, status="unreachable", error="timeout")
+    except OSError as exc:
+        return DeviceSessions(name=device.name, status="error", error=str(exc))
+    last = (r.stderr.strip().splitlines() or [""])[-1]
+    if r.returncode == 255:
+        return DeviceSessions(name=device.name, status="unreachable", error=last or "ssh failed")
+    if r.returncode != 0:
+        # argparse rejects the unknown `sessions` action on an older axt.
+        old = "invalid choice" in r.stderr
+        return DeviceSessions(name=device.name, status="outdated" if old else "error",
+                              error=("remote axt has no `usage sessions`" if old
+                                     else last or f"exit {r.returncode}"))
+    try:
+        data = json.loads(r.stdout)
+    except ValueError:
+        data = None
+    return device_sessions_from_json(device.name, data)
+
+
+# Devices-table sort columns: (key, keyfunc, natural-desc). Shared by the TUI
+# `s` / `S` cycle and `axt usage devices --sort`, so both order rows alike.
+# The "unknown" row and rows that could not report sort after every device
+# row regardless of direction — an unreachable machine is not a "zero usage"
+# machine, and "unknown" is not a machine at all.
+DEVICE_SORT_COLUMNS: tuple[tuple[str, Callable[[DeviceUsage], Any], bool], ...] = (
+    ("cost",     lambda d: d.cost_usd,          True),
+    ("device",   lambda d: d.name.lower(),      False),
+    ("tokens",   lambda d: d.total_tokens,      True),
+    ("sessions", lambda d: d.sessions,          True),
+    ("msgs",     lambda d: d.messages,          True),
+)
+
+
+def device_sort_spec(column: str) -> tuple[str, Callable[[DeviceUsage], Any], bool]:
+    """The DEVICE_SORT_COLUMNS entry for `column` (unknown → the first)."""
+    return next((c for c in DEVICE_SORT_COLUMNS if c[0] == column), DEVICE_SORT_COLUMNS[0])
+
+
+def sort_device_usage(rows: Sequence[DeviceUsage], column: str,
+                      desc: Optional[bool] = None) -> list[DeviceUsage]:
+    """Order Devices-table rows; ``desc=None`` = the column's natural direction."""
+    _, keyfn, natural = device_sort_spec(column)
+    reverse = natural if desc is None else desc
+    ok = sorted((r for r in rows if r.status == "ok" and r.name != UNKNOWN_DEVICE),
+                key=keyfn, reverse=reverse)
+    unknown = [r for r in rows if r.status == "ok" and r.name == UNKNOWN_DEVICE]
+    bad = sorted((r for r in rows if r.status != "ok"), key=lambda r: r.name.lower())
+    return ok + unknown + bad
+
+
+def collect_device_usage(devices: Sequence[DeviceConfig], *, entries: Sequence[Any],
+                         since: str, until: str,
+                         local_name: Optional[str] = None,
+                         local_ids: Optional[set[str]] = None,
+                         fetch: Optional[Callable[..., DeviceSessions]] = None) -> list[DeviceUsage]:
+    """One row per device, each session counted once, for the device that ran it.
+
+    `entries` are this machine's transcripts for the window (possibly synced
+    from others). Every device reports its own sessions' usage, read from
+    its own transcripts — remotes over SSH, this machine from disk (never SSH
+    to self, prepended when the config does not list it). A session claimed
+    by several devices (resumed elsewhere) counts for the first claimant in
+    row order. Entries no reachable device claims form a trailing "unknown"
+    row; a device that could not answer keeps a status-only row.
+    """
+    from concurrent.futures import ThreadPoolExecutor
+    local_name = local_name or local_device_name()
+    fetch = fetch or fetch_remote_session_ids
+    order = [d.name for d in devices]
+    if local_name not in order:
+        order.insert(0, local_name)
+    ids = set(local_ids if local_ids is not None else local_session_ids())
+    answers: dict[str, DeviceSessions] = {
+        local_name: DeviceSessions(name=local_name, session_ids=frozenset(ids),
+                                   usage=session_usage(entries, ids)),
+    }
+    remotes = [d for d in devices if d.name != local_name]
+    if remotes:
+        with ThreadPoolExecutor(max_workers=min(8, len(remotes))) as pool:
+            futs = {d.name: pool.submit(fetch, d, since=since, until=until) for d in remotes}
+            for name, fut in futs.items():
+                try:
+                    answers[name] = fut.result()
+                except Exception as exc:  # noqa: BLE001 — one device never sinks the table
+                    answers[name] = DeviceSessions(name=name, status="error", error=str(exc))
+    counted: set[str] = set()  # sessions already in some device's row
+    known: set[str] = set()    # sessions any reachable device ran
+    rows: list[DeviceUsage] = []
+    for name in order:
+        ans = answers[name]
+        if ans.status != "ok":
+            rows.append(DeviceUsage(name=name, status=ans.status, error=ans.error))
+            continue
+        mine = [u for sid, u in ans.usage.items() if sid not in counted]
+        counted.update(ans.usage)
+        known.update(ans.session_ids)
+        rows.append(_device_row(name, mine, is_local=name == local_name))
+    known |= counted
+    unknown = [u for sid, u in session_usage(entries).items() if sid not in known]
+    if unknown:
+        rows.append(_device_row(UNKNOWN_DEVICE, unknown))
+    return rows
 
 
 def resolve_claude_plan(
