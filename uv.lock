@@ -9,7 +9,7 @@ resolution-markers = [
 
 [[package]]
 name = "axt"
-version = "1.31.0"
+version = "1.31.1"
 source = { editable = "." }
 
 [package.optional-dependencies]
